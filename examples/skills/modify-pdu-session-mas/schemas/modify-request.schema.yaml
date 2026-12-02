@@ -15,7 +15,7 @@ properties:
     enum: [UE_INITIATED, AMF_INITIATED, NETWORK_TRIGGERED]
   # The exact 5GSM PDU Session Modification Request (0xc9) as lowercase hex.
   # The Host retains these bytes; it never derives or fabricates a QoS target.
-  # CA-SL v1alpha5 does not accept JSON Schema pattern here, so the canonical
+  # CA-SL v1alpha5 does not accept JSON Schema `pattern` here, so the canonical
   # lowercase/even-length form is enforced by the Host and re-checked by the
   # Provider and the Owner.
   n1Sm:
