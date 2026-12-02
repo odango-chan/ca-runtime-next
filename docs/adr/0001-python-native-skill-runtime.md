@@ -1,6 +1,6 @@
 # ADR 0001: Python-native Skill selection and execution
 
-- **Status:** Accepted for the prototype baseline
+- **Status:** Proposed (pending PR #2 acceptance)
 - **Date:** 2026-12-02
 - **Scope:** ca-runtime-next 0.x prototype only
 
@@ -17,7 +17,7 @@ The first release is a Demo, not a production platform. It should validate the C
 Adopt a Python-native authoring convention:
 
 - General Agents read `SKILL.md` and explicit resources. The following three Python modules are CA entry points.
-- `scripts/when.py` exports a plain `when(event: SelectionEvent) -> bool` function over a Host-validated type and typed input.
+- `scripts/when.py` exports a plain `when(event: SelectionEvent) -> bool` function over a Host-validated type and typed input. The Skill ID is the `name` field in `SKILL.md` frontmatter and is unique among installed Skills.
 - `scripts/contract.py` declares the event type, shared request schema and canonical Owner/Provider Capability object references.
 - `scripts/procedure.py` defines the executable Procedure with `@procedure`, independently recorded Nodes with `@node`, and deterministic check functions with the core `@check` decorator.
 - Add `scripts/tools/` and `scripts/lib/` only as needed. Check functions may be colocated in `procedure.py` or imported from optional helpers; `checks.py` is not mandatory and has no special loader role.
@@ -32,7 +32,7 @@ The Runtime is a small set of cooperating responsibilities:
 - Procedure uses ExecutionContext, which calls HostPort before any Provider/Owner operation.
 - Transport, SBI, Codec, and Ingress implementations remain separate extension boundaries.
 
-Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. `@check` is a core decorator for pure functions returning the explicit `Verdict` enum; it is not a Boolean predicate shortcut. Business success requires a goal Postcondition aggregate of PASS. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits an explicitly authorized retry only after verified NOT_COMMITTED.
+Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. `@check` is a core decorator for pure functions returning the explicit `Verdict` enum; it is not a Boolean predicate shortcut. Business success requires a goal Postcondition aggregate of PASS against the latest successful Observation epoch. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits a retry only through a new, explicitly requested and re-authorized Invocation referencing a reconciled `NOT_COMMITTED` Receipt; the retry creates a new linked Receipt. Mutation-key projection and CLI result/exit semantics are specified in the [Runtime architecture](../architecture.md#5-outcome-evidence-receipt-and-reconcile) and [CLI contract](../architecture.md#7-cli-target).
 
 ## Consequences
 
@@ -86,7 +86,9 @@ Before describing this architecture as implemented, the repository must contain 
 - success-gate invalidation: a later successful Observation invalidates earlier goal Postcondition PASS results; `ctx.succeed()` cannot succeed until goal checks are re-evaluated against the latest Observation epoch;
 - preservation of UNKNOWN;
 - Evidence provenance/verification boundary;
-- Mutation Receipt binding, duplicate dispatch prevention and all three Reconcile branches with a test-only in-memory Owner;
-- CLI direct-run and dispatch behavior.
+- Mutation Receipt binding, `mutation_key_fields` projection (schema defaults applied, undeclared extra fields rejected, RFC 8785 JCS canonicalization), duplicate `PENDING`/`COMMITTED`/`OUTCOME_UNKNOWN` behavior and all three Reconcile branches with a test-only in-memory Owner;
+- explicit retry after reconciled `NOT_COMMITTED`, including fresh authorization, a new Receipt linked by `retry_of_receipt_ref`, and rejection of mismatched retry targets;
+- CLI JSON result shape, diagnostic/error codes and exit codes 0/1/2/3, including one success fixture and one pre-run error fixture;
+- `ca dispatch` selection through `when.py` and `ca run` direct Skill execution without loading `when.py`.
 
 Passing these tests validates only the covered behavior. It does not establish production readiness or sandboxing.

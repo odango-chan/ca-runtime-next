@@ -27,7 +27,7 @@ my-skill/
     └── procedure.py
 ~~~
 
-`SKILL.md` and explicitly referenced resources are the general Agent entry points. The three Python entry modules are consumed by CA tooling. `@check` is a core authoring decorator, not a separate Runtime entry point; check functions are not a separate entry module: define them in `procedure.py` or import them from an optional helper module. Optional `tools/` and `lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` is optional and has no special loader convention.
+`SKILL.md` and explicitly referenced resources are the general Agent entry points. The Skill ID is the `name` field in `SKILL.md` frontmatter; it must be present and unique among installed Skills. A missing or duplicate ID is `BINDING_ERROR`. `ca run` reads the same ID from the explicitly targeted Skill; IDs are never derived from directory names. The three Python entry modules are consumed by CA tooling. `@check` is a core authoring decorator, not a separate Runtime entry point; check functions are not a separate entry module: define them in `procedure.py` or import them from an optional helper module. Optional `scripts/tools/` and `scripts/lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` is optional and has no special loader convention.
 
 ### 2.1 Selection and input validation
 
@@ -85,7 +85,7 @@ class HostPort(Protocol):
     def reconcile(self, invocation: Invocation, receipt: Receipt) -> CommitState: ...
 ~~~
 
-`Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request yields `None`, which the context records as `DENIED` without dispatch. Host consumes the grant, enforces the Mutation guard, validates Provider results and checks the Receipt binding before exposing a result. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. `CallResult` contains `outcome: ExecutionOutcome`, `output: object | None`, and zero or more Host-verified Evidence records. The Runtime records results, but does not itself attest facts or decide authorization.
+`Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request yields `None`, which the context records as `DENIED` without dispatch. Host consumes the grant, enforces the Mutation guard, validates Provider results and checks the Receipt binding before exposing a result. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. Any external side effect initiated by Skill code must be represented by a declared Capability and invoked through HostPort; there is no direct network, filesystem or subprocess escape hatch. `CallResult` contains `outcome: ExecutionOutcome`, `output: object | None`, and zero or more Host-verified Evidence records. The Runtime records results, but does not itself attest facts or decide authorization.
 
 ## 4. Four execution stages
 
@@ -111,17 +111,26 @@ The Procedure can return `ctx.fail(reason: str)` for known failure, `ctx.unknown
 | `MutationRecord` | `commit_state: CommitState` and `receipt: Receipt`. Each Mutation call records its own entry and the Run retains all entries. |
 | `CommitState` | `COMMITTED / NOT_COMMITTED / OUTCOME_UNKNOWN`. Independent of the business verdict. Every dispatched Mutation records a state and Receipt. |
 | `Evidence` | `ref`, `source`, `owner_id`, `scope` (Invocation, Capability and subject), and `observed_at` with a Host-checked freshness bound. Host or Owner produces or validates the record. |
-| `Receipt` | `ref`, `original_invocation_id`, `owner_id`, `capability_id` and `mutation_key`. The key identifies the logical effect across retries, covering the target and intended change. |
+| `Receipt` | `ref`, `original_invocation_id`, `owner_id`, `capability_id`, `mutation_key`, and optional `retry_of_receipt_ref`. The key identifies the logical effect across attempts; the optional field links a newly authorized retry to the earlier Receipt. |
 
 Host allocates a correlation Receipt before dispatch and binds it to the Owner's result or reconciliation handle when available. A missing response or invalid Receipt after possible submission records `OUTCOME_UNKNOWN` against that original correlation Receipt. A definitely unsent dispatch failure records `FAILED` and releases the reservation. A known pre-dispatch denial has no dispatched Mutation. Neither a transport error nor a malformed response proves `NOT_COMMITTED`.
 
-Host derives the stable mutation key from the Owner's operation contract and validated arguments. Before submission, Host reserves the key and rejects duplicate dispatch for a pending, committed or unknown effect in its tracked scope, including a later Invocation with the same key. Runtime blocks further Procedure stages while an effect is unresolved. On an uncertain call, Host may first reconcile using the original Receipt under the appropriate authorization. If Host cannot resolve it before emitting the call result, the Run terminates as `UNRESOLVED` and later reconciliation updates the Host record without rewriting the completed Run. Reconcile has three results:
+Every Owner operation contract for a Mutation Capability declares `mutation_key_fields: tuple[str, ...]`: a non-empty, duplicate-free list of top-level argument names that identify the logical effect. Host validates arguments against the declared schema and materializes its defaults before deriving the key. Mutation request schemas reject undeclared extra properties. Host projects only `mutation_key_fields`; every projected value must be JSON-compatible or binding fails with `BINDING_ERROR`. The Owner guarantees that accepted arguments omitted from this projection do not change the logical effect. Thus an omitted field with a schema default and that same field supplied explicitly produce the same key; `null` remains distinct from a non-null value. Host canonicalizes the projected JSON object with RFC 8785 JSON Canonicalization Scheme (JCS). The deduplication identity is `(host_session_id, owner_id, capability_id, JCS_projection)`; array order is significant and object-key order is canonicalized. A missing or invalid key-field declaration is `BINDING_ERROR`.
+
+Before submission, Host reserves this identity. A duplicate attempt is never dispatched:
+
+- Existing `PENDING`: return `OUTCOME_UNKNOWN` with `MUTATION_PENDING`; the Run is `UNRESOLVED` (exit 3) and references the original Receipt.
+- Existing `COMMITTED`: return `FAILED` with `DUPLICATE_MUTATION`; the Run is `FAILED` (exit 1) and references the original Receipt.
+- Existing `OUTCOME_UNKNOWN`: return `OUTCOME_UNKNOWN` with `MUTATION_OUTCOME_UNKNOWN`; the Run is `UNRESOLVED` (exit 3) and references the original Receipt.
+- Existing `NOT_COMMITTED`: do not dispatch unless the caller explicitly requests a retry; without one, return `FAILED` with `RETRY_REQUIRED` (exit 1).
+
+On an uncertain call, Host may first reconcile using the original Receipt under the appropriate authorization. If Host cannot resolve it before emitting the call result, the Run terminates as `UNRESOLVED` and later reconciliation updates the Host record without rewriting the completed Run. Reconcile has three results:
 
 - `COMMITTED` records the existing effect and keeps duplicate submission blocked. If resolved before the call result, the Host may report `OK` with that verified state and the current Run proceeds via Observation/Postcondition.
-- `NOT_COMMITTED` removes the ambiguity. A fresh, explicitly requested and authorized attempt may proceed.
+- `NOT_COMMITTED` removes the ambiguity but does not trigger a retry. The caller must submit a new Invocation with `retry_of_receipt_ref` set to the original Receipt reference. The CLI spelling is `--retry-of-receipt <receipt-ref>` for both `ca run` and `ca dispatch`; non-CLI ingress supplies the same field as Host Invocation metadata, not as Skill request input. Host verifies that the referenced Receipt is reconciled `NOT_COMMITTED`, that the new Mutation has the same Owner, Capability and canonical key, and obtains fresh authorization. Only then does it allocate a new Receipt with a new reference and `retry_of_receipt_ref` pointing to the original Receipt before dispatch. The retry reference is matched against the first Mutation call in the new Invocation. If that call has a different Owner, Capability or canonical key, it is rejected as `RETRY_TARGET_MISMATCH` before dispatch. If execution terminates before reaching a Mutation, the reference remains unused and no retry occurs. A matching call consumes the reference exactly once and creates the linked new Receipt.
 - `OUTCOME_UNKNOWN`, an unavailable Owner or an unverifiable reply leaves the key blocked and the Run `UNRESOLVED`.
 
-No automatic retry is implied. A new Invocation does not clear an unresolved key. The Demo must exercise the guard across Invocations within a single Host session. The guard is scoped to one Host session. Cross-process retry and crash recovery are outside the Demo; acceptance of retries must be tested against the original live Host session and Receipt.
+No automatic retry is implied. A new Invocation without the explicit retry reference does not clear an unresolved or `NOT_COMMITTED` key. The Demo must exercise the guard across Invocations within a single Host session. The guard is scoped to one Host session; cross-process retry and crash recovery are outside the Demo. Acceptance tests must verify that an eligible retry creates a new Receipt linked to the original and that the original Receipt remains unchanged.
 
 ## 6. Protocol and integration boundaries
 
@@ -145,13 +154,50 @@ Additional rules:
 ## 7. CLI target
 
 ~~~bash
-ca dispatch ./skills --input request.json
-ca run ./skills/file-transfer --input request.json
+ca dispatch ./skills --input request.json [--retry-of-receipt <receipt-ref>]
+ca run ./skills/file-transfer --input request.json [--retry-of-receipt <receipt-ref>]
 ~~~
 
-Both commands take a JSON object with `type` and optional `input` (see Section 2.1). `dispatch` selects from a directory of installed Skills. `run` explicitly selects a Skill directory, skips Resolver matching, and still requires Host validation, Contract binding and authorization. These commands describe target interfaces.
+Both commands take a JSON object with `type` and optional `input` (see Section 2.1). `dispatch` validates the request, evaluates each candidate Skill's `when.py`, and requires exactly one match. `run` explicitly selects a Skill directory, skips Resolver matching and does not require or load `when.py`; it still requires `SKILL.md`/Skill ID validation, Host request validation, Contract binding and authorization. The optional `--retry-of-receipt` flag supplies Host Invocation metadata and is never added to the Skill request body. These commands describe target interfaces.
 
-Both emit a JSON result with a nullable `runId`, nullable `skillId`, `verdicts`, nullable `outcome`, `evidenceRefs`, `receiptRefs` and an `error` code for pre-run errors. Exit codes are 0 for `SUCCEEDED`, 1 for `FAILED` or `SAFE_STOPPED`, 2 for a pre-run request/selection/binding error and 3 for `UNRESOLVED`.
+Both commands write exactly one UTF-8 JSON object to stdout; human-readable logs, if any, go to stderr. The result has this shape:
+
+~~~json
+{
+  "runId": "run-001",
+  "skillId": "file-transfer",
+  "verdicts": [
+    {"stage": "PRECONDITION", "nodeId": {"skillId": "file-transfer", "procedure": "scripts.procedure.transfer", "node": "scripts.procedure.prepare"}, "check": "scripts.procedure.transfer_ready", "verdict": "PASS", "observationEpoch": null, "diagnosticCode": null},
+    {"stage": "POSTCONDITION", "nodeId": {"skillId": "file-transfer", "procedure": "scripts.procedure.transfer", "node": "scripts.procedure.prepare"}, "check": "scripts.procedure.transfer_prepared", "verdict": "PASS", "observationEpoch": 1, "diagnosticCode": null}
+  ],
+  "outcome": {
+    "status": "SUCCEEDED",
+    "reason": null,
+    "mutations": [{"commitState": "COMMITTED", "receiptRef": "receipt-001"}]
+  },
+  "evidenceRefs": ["evidence-001"],
+  "receiptRefs": ["receipt-001"],
+  "error": null
+}
+~~~
+
+`runId` is null until a Run starts. `skillId` is the `SKILL.md` frontmatter `name` of the uniquely selected or explicitly targeted Skill when known, otherwise null. `verdicts` is an execution-ordered array; each item contains `stage` (`PRECONDITION` or `POSTCONDITION`), `nodeId` as `{skillId, procedure, node}` (the Skill ID plus the Procedure and Node Python qualified names), fully qualified `check`, `verdict` (`PASS`, `FAIL`, `UNKNOWN`, or null when no valid Verdict was produced), `observationEpoch` (integer for a Postcondition, otherwise null), and `diagnosticCode` (or null). `outcome` is null before a Run starts; otherwise it contains the Run `status`, optional stable `reason` code, and `mutations` array of `{commitState, receiptRef}`. `evidenceRefs` and `receiptRefs` are arrays of reference strings. `error` is null or `{code, message}`; it is populated for pre-run errors and for terminal Runtime diagnostics.
+
+A pre-run error has `runId: null`, `outcome: null`, empty `verdicts`/reference arrays, and a non-null `error`; `skillId` is populated only if a unique/explicit target is already known. For example, a `ca dispatch` with no matching Skill returns:
+
+~~~json
+{
+  "runId": null,
+  "skillId": null,
+  "verdicts": [],
+  "outcome": null,
+  "evidenceRefs": [],
+  "receiptRefs": [],
+  "error": {"code": "NO_SKILL_MATCHED", "message": "No Skill matched the validated request"}
+}
+~~~
+
+Pre-run codes are `INVALID_REQUEST`, `NO_SKILL_MATCHED`, `AMBIGUOUS_SKILL_MATCH`, `SELECTION_ERROR`, `BINDING_ERROR`, and `RETRY_NOT_ELIGIBLE` (exit 2). In-Run diagnostics map as follows: `INVALID_CHECK_CALLABLE`, `INVALID_CHECK_RESULT`, `STALE_GOAL_CHECK`, `DUPLICATE_MUTATION`, `RETRY_REQUIRED`, `RETRY_TARGET_MISMATCH`, and `AUTHORIZATION_DENIED` produce `FAILED` or `SAFE_STOPPED` (exit 1); `CHECK_EXCEPTION`, `MUTATION_PENDING`, and `MUTATION_OUTCOME_UNKNOWN` produce `UNRESOLVED` (exit 3). Exit codes are 0 for `SUCCEEDED`, 1 for `FAILED` or `SAFE_STOPPED`, 2 for a pre-run request/selection/binding/retry error, and 3 for `UNRESOLVED`.
 
 ## 8. Demo scope and explicit non-goals
 

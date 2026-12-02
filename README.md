@@ -28,7 +28,7 @@ my-skill/
     └── procedure.py
 ~~~
 
-General Agents use `SKILL.md` and its explicitly referenced resources. The three Python entry modules are loaded by CA tooling. `@procedure`, `@node`, and `@check` are the three core authoring decorators; `@check` is used inside Procedure code and is not a separate entry module. Check functions may live in `procedure.py` or be imported from an optional helper module. The Runtime evaluates them only when passed to `ctx.precondition()` or `ctx.postcondition()`; it does not scan a `checks.py` file or directory. Create `tools/` or `lib/` only when needed. `checks.py` is not required and has no special loader convention.
+General Agents use `SKILL.md` and its explicitly referenced resources. CA uses the `name` field in `SKILL.md` frontmatter as the Skill ID; it must be present and unique among installed Skills. The three Python entry modules are loaded by CA tooling. `@procedure`, `@node`, and `@check` are the three core authoring decorators; `@check` is used inside Procedure code and is not a separate entry module. Check functions may live in `procedure.py` or be imported from an optional helper module. The Runtime evaluates them only when passed to `ctx.precondition()` or `ctx.postcondition()`; it does not scan a `checks.py` file or directory. Create `scripts/tools/` or `scripts/lib/` only when needed. `checks.py` is not required and has no special loader convention.
 
 ### Selection example
 
@@ -91,7 +91,7 @@ def main(ctx):
 - **Codec Provider:** handles NAS/NGAP encoding and decoding through codec-specific result contracts; NAS/NGAP are not represented as OpenAPI.
 - **Ingress Plugin:** adapts inbound interfaces, for example the AMF-specific `ca-ngc-plugin` route, into a Host Invocation.
 
-Procedure calls travel through ExecutionContext, HostPort and then Provider/Owner. A Skill declares which Capability objects it requires. It does not redefine Provider-owned Capability contracts. Skill-local Tools remain distinct from shared Capabilities; external side effects that require authorization, ownership, Evidence, or Receipt handling must go through the Host/Capability boundary.
+Procedure calls travel through ExecutionContext, HostPort and then Provider/Owner. A Skill declares which Capability objects it requires. It does not redefine Provider-owned Capability contracts. Skill-local Tools remain distinct from shared Capabilities; **every external side effect** initiated by Skill code must be represented by a declared Capability and go through the Host/Capability boundary. Host applies authorization, ownership, Evidence and Receipt rules as applicable; Skill code has no direct network, filesystem or subprocess escape hatch.
 
 ## Core semantic requirements
 
@@ -104,18 +104,18 @@ The prototype enforces these execution rules:
 - `@check` declares a deterministic check callable. Precondition and Postcondition evaluate it and return `PASS`, `FAIL`, or `UNKNOWN`; Observation obtains facts and is not itself a Check. Execution Outcomes are a separate concept.
 - `UNKNOWN` must never be silently converted to `PASS` or ordinary `FAILED`.
 - Evidence must retain provenance and be verified at the appropriate Host/Owner boundary; procedure code cannot self-certify evidence.
-- Mutations produce or reference a Receipt. An `OUTCOME_UNKNOWN` mutation must be reconciled before any retry.
+- Mutations produce or reference a Receipt. An `OUTCOME_UNKNOWN` mutation must be reconciled before any retry. Only a reconciled `NOT_COMMITTED` effect may be retried, through a new explicitly requested and re-authorized Invocation that creates a new Receipt linked to the original.
 
 Not every Node needs all four stages. Every successful Host-verified Observation creates a new observation epoch and invalidates all earlier goal Postcondition results, just as a later Operation does. To succeed, the Run requires at least one goal Postcondition evaluated against the latest successful Observation epoch; every goal check in that epoch must be `PASS`, and no later Operation or successful Observation may occur before termination. If a new successful Observation occurs after a Postcondition `PASS`, `ctx.succeed()` without re-evaluating the goal checks against that latest Observation is rejected as `FAILED` (`STALE_GOAL_CHECK`, exit 1).
 
 ## Running the prototype
 
 ~~~bash
-ca dispatch ./skills --input request.json
-ca run ./skills/file-transfer --input request.json
+ca dispatch ./skills --input request.json [--retry-of-receipt <receipt-ref>]
+ca run ./skills/file-transfer --input request.json [--retry-of-receipt <receipt-ref>]
 ~~~
 
-These are target commands. See the [CLI contract](docs/architecture.md#7-cli-target) for validation and result codes.
+`dispatch` evaluates candidate `when.py` files; `run` targets the named Skill directly and does not load `when.py`. Both are target commands, not implemented CLI features. The optional retry flag is Host Invocation metadata, not Skill input. See the [CLI contract](docs/architecture.md#7-cli-target) for the JSON result shape, error codes and exit-code mapping.
 
 ## Demo scope and non-goals
 

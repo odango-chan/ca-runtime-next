@@ -31,7 +31,7 @@ Record an Architecture Decision Record (ADR) when a decision materially affects 
 - Capability, Provider, Transport, Codec, or Ingress boundaries;
 - package or repository boundaries.
 
-An ADR should be short: context, decision, consequences, and alternatives considered. Do not create an ADR for routine implementation details.
+An ADR should be short: context, decision, consequences, and alternatives considered. Do not create an ADR for routine implementation details. An ADR in an unmerged PR remains `Proposed`; mark it `Accepted` only after the decision is merged or separately ratified with an explicit governance record. A Draft PR must not present its ADR as an accepted repository baseline.
 
 ## 4. Pull Request acceptance
 
@@ -52,7 +52,7 @@ The following are not acceptable:
 - empty functions, placeholder returns, or hard-coded mock results presented as working behavior;
 - a Demo that only prints expected output while bypassing the real execution path;
 - silently converting `UNKNOWN` to `PASS`, `FAIL`, or ordinary `FAILED`;
-- allowing Procedure code to bypass Host authorization for governed external side effects;
+- allowing Procedure code to perform any external side effect outside a declared Capability and the Host boundary;
 - retrying a Mutation with `OUTCOME_UNKNOWN` before Receipt-based reconciliation;
 - reporting business success without the Runtime's goal Postcondition PASS gate;
 - treating Observation as synonymous with a Boolean check or Postcondition;
@@ -70,9 +70,11 @@ The following CA semantics are mandatory even in the smallest Demo:
 - Preserve uncertainty. Unknown facts or uncertain execution results do not become success by default.
 - Evidence retains provenance and is verified at the appropriate Host/Owner boundary.
 - Mutating Operations must produce or reference a Receipt.
-- Host enforces authorization and the Receipt-based Mutation guard. Only verified `NOT_COMMITTED` following reconciliation permits an explicitly authorized retry of an uncertain effect. Confirmed `COMMITTED` blocks duplicate dispatch.
+- Host enforces authorization and the Receipt-based Mutation guard. Each Mutation Capability's Owner contract declares `mutation_key_fields`; Host applies schema defaults, rejects undeclared fields, and canonicalizes the selected projection with RFC 8785 JCS within the Host-session/Owner/Capability scope. Duplicate `PENDING` or `OUTCOME_UNKNOWN` effects remain `UNRESOLVED`; duplicate `COMMITTED` effects fail without dispatch. Only verified `NOT_COMMITTED` following reconciliation permits an explicitly requested and re-authorized retry through `retry_of_receipt_ref`; the retry creates a new Receipt linked to the original. No automatic retry is allowed.
 - Run success requires at least one goal Postcondition aggregate of `PASS` for the latest successful Host-verified Observation epoch after the final Operation. A later successful Observation invalidates all earlier goal PASS results; checks must be re-evaluated against the latest Observation before success. Calling `ctx.succeed()` with stale goal evidence fails as `STALE_GOAL_CHECK` (exit 1).
 - Capability identity and its Callable contract are owned by the canonical Owner/Provider package; a Skill declares a dependency rather than inventing a duplicate identity.
+- Skill ID is the `name` field in `SKILL.md` frontmatter; it must be present and unique among installed Skills, and must not be derived from a filesystem path.
+- The CLI target contract is shared by `ca dispatch` and `ca run`: both emit the documented JSON result and use exit codes 0/1/2/3. `dispatch` evaluates `when.py`; direct `run` skips Resolver selection and does not load `when.py`.
 - Protocol decoding does not become a Skill-selection shortcut: `when()` sees only Host-validated selection inputs and does not call a Codec or external Tool.
 
 Not every Node is required to contain all four stages. Implement only the stages the real operation requires, without collapsing their meanings.
