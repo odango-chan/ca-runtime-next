@@ -21,23 +21,27 @@ TARGET = dict(zip(FIELDS, ("1", "1", "100000", "100000", "200000", "200000")))
 class ModifyRequest:
     pduSessionId: int
     entryKind: str
-    n1Sm: str
 
 
 class TestHost:
     __test__ = False
 
-    def __init__(self, *, state="APPLIED", proof=True, guarantees=True, applied=None):
+    def __init__(self, *, state="APPLIED", proof=True, guarantees=True, applied=None,
+                 retained_n1=True):
         self.state = state
         self.proof = proof
         self.guarantees = guarantees
         self.applied = applied
         self.calls = []
         self.evidence = {}
+        self.private_n1 = {"run-1": "test-n1-artifact"} if retained_n1 else {}
 
     def invoke(self, invocation, capability, call_id, arguments):
         self.calls.append((capability, arguments))
         if capability is DECODE:
+            assert "n1_sm" not in arguments
+            if invocation.id not in self.private_n1:
+                return HostResult(CallStatus.FAILED, reason="N1_ARTIFACT_UNAVAILABLE")
             output = {**TARGET, "requested_kind": "qos_flow_descriptions"}
             return self._reply(invocation, capability, call_id, output, guarantee=PARSED)
 
@@ -63,7 +67,7 @@ class TestHost:
 @check
 def admitted(supi, request):
     return Verdict.PASS if (
-        supi and 1 <= request.pduSessionId <= 15 and request.n1Sm and
+        supi and 1 <= request.pduSessionId <= 15 and
         request.entryKind in {"UE_INITIATED", "AMF_INITIATED", "NETWORK_TRIGGERED"}
     ) else Verdict.FAIL
 
@@ -91,7 +95,7 @@ def qos_delta_applied(applied, parsed):
 @node
 def decode(ctx):
     return ctx.observe(DECODE, ue_identity=ctx.subject.supi, psi=ctx.input.pduSessionId,
-                       parse_n1="1", n1_sm=ctx.input.n1Sm)
+                       parse_n1="1")
 
 
 @node
@@ -127,7 +131,7 @@ def modify(ctx):
 
 
 CONTRACT = SkillContract("test.modify", ModifyRequest, (DECODE, APPLY), (n1_parsed, qos_delta_applied))
-INVOCATION = Invocation("run-1", "test.modify", ModifyRequest(1, "UE_INITIATED", "2e0101c9"), Subject("test-supi"))
+INVOCATION = Invocation("run-1", "test.modify", ModifyRequest(1, "UE_INITIATED"), Subject("test-supi"))
 
 
 def run(host, entry=modify, invocation=INVOCATION, contract=CONTRACT):
@@ -144,7 +148,8 @@ def test_modify_matches_both_verified_results_and_retains_receipt():
     assert result.checks[-1].evidence == (f"run-1/2/{APPLIED}", f"run-1/1/{PARSED}")
     assert [item.status for item in result.nodes] == ["RETURNED"] * 3
     assert [item[0] for item in host.calls] == [DECODE, APPLY]
-    assert host.calls[0][1]["ue_identity"] == "test-supi"
+    assert host.calls[0][1] == {"ue_identity": "test-supi", "psi": 1, "parse_n1": "1"}
+    assert set(vars(INVOCATION.request)) == {"pduSessionId", "entryKind"}
     assert {name: host.calls[1][1][name] for name in FIELDS} == TARGET
 
 
@@ -198,7 +203,7 @@ def test_forged_and_foreign_call_results_are_rejected():
             ctx.postcondition(n1_parsed, evidence={"result": (result, PARSED)})
             return ctx.succeed()
 
-        report = run(host, use)
+        report = run(host, use, invocation=replace(INVOCATION, id="run-2"))
         assert report.outcome.status is RunStatus.UNRESOLVED
         assert report.checks[-1].reason == "EVIDENCE_UNAVAILABLE"
 
@@ -237,3 +242,11 @@ def test_checks_consume_runtime_snapshot():
 
     result = run(TestHost(), change_output, contract=replace(CONTRACT, goal_checks=(n1_parsed,)))
     assert result.outcome.status is RunStatus.SUCCEEDED
+
+
+def test_missing_private_n1_blocks_mutation():
+    host = TestHost(retained_n1=False)
+    result = run(host)
+    assert result.outcome.status is RunStatus.FAILED
+    assert result.outcome.reason == "N1_ARTIFACT_UNAVAILABLE"
+    assert [item[0] for item in host.calls] == [DECODE]
