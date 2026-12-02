@@ -1,0 +1,239 @@
+"""Scheme C Modify-shaped cases using a test-only Host."""
+
+from dataclasses import dataclass, replace
+
+from ca_runtime import (
+    CallResult, CallStatus, Capability, CommitState, EvidenceRef, HostResult,
+    Invocation, MutationRecord, Receipt, RunStatus, SkillContract, Subject,
+    Verdict, check, node, procedure, run_procedure,
+)
+
+
+DECODE = Capability("test-mas", "parse-n1", "SSM.PARSE_N1_MODIFY", False)
+APPLY = Capability("test-mas", "apply-qos", "UPN.MODIFY_QOS_DELTA", True)
+PARSED = "mas::ssm.n1-modify-parsed"
+APPLIED = "mas::upn.qos-delta-applied"
+FIELDS = ("qfi", "five_qi", "gfbr_ul", "gfbr_dl", "mfbr_ul", "mfbr_dl")
+TARGET = dict(zip(FIELDS, ("1", "1", "100000", "100000", "200000", "200000")))
+
+
+@dataclass(frozen=True)
+class ModifyRequest:
+    pduSessionId: int
+    entryKind: str
+    n1Sm: str
+
+
+class TestHost:
+    __test__ = False
+
+    def __init__(self, *, state="APPLIED", proof=True, guarantees=True, applied=None):
+        self.state = state
+        self.proof = proof
+        self.guarantees = guarantees
+        self.applied = applied
+        self.calls = []
+        self.evidence = {}
+
+    def invoke(self, invocation, capability, call_id, arguments):
+        self.calls.append((capability, arguments))
+        if capability is DECODE:
+            output = {**TARGET, "requested_kind": "qos_flow_descriptions"}
+            return self._reply(invocation, capability, call_id, output, guarantee=PARSED)
+
+        receipt = Receipt("original-receipt", invocation.id, call_id, capability.owner_id, capability.capability_id)
+        commit = CommitState.NO_EFFECT if self.state == "ALREADY" else CommitState.COMMITTED
+        output = {**TARGET, "qos_delta_state": self.state}
+        if self.state == "APPLIED":
+            output["n1n2_dispatched"] = "1"
+        if self.applied is not None:
+            output.update(self.applied)
+        mutation = MutationRecord(commit, receipt) if self.proof else None
+        return self._reply(invocation, capability, call_id, output, APPLIED, mutation)
+
+    def _reply(self, invocation, capability, call_id, output, guarantee, mutation=None):
+        ref = EvidenceRef(f"{invocation.id}/{call_id}/{guarantee}", guarantee)
+        self.evidence[ref] = (invocation, capability, call_id)
+        return HostResult(CallStatus.OK, output, (ref,), mutation)
+
+    def verify_evidence(self, invocation, capability, call_id, evidence):
+        return self.guarantees and self.evidence.get(evidence) == (invocation, capability, call_id)
+
+
+@check
+def admitted(supi, request):
+    return Verdict.PASS if (
+        supi and 1 <= request.pduSessionId <= 15 and request.n1Sm and
+        request.entryKind in {"UE_INITIATED", "AMF_INITIATED", "NETWORK_TRIGGERED"}
+    ) else Verdict.FAIL
+
+
+@check
+def n1_parsed(result):
+    valid = result.get("requested_kind") == "qos_flow_descriptions" and all(
+        isinstance(result.get(field), str) and result[field] for field in FIELDS
+    )
+    return Verdict.PASS if valid else Verdict.FAIL
+
+
+@check
+def qos_delta_applied(applied, parsed):
+    state = applied.get("qos_delta_state")
+    dispatched = (
+        (state == "APPLIED" and applied.get("n1n2_dispatched") == "1")
+        or (state == "ALREADY" and "n1n2_dispatched" not in applied)
+    )
+    return Verdict.PASS if dispatched and all(
+        isinstance(applied.get(field), str) and applied[field] == parsed[field] for field in FIELDS
+    ) else Verdict.FAIL
+
+
+@node
+def decode(ctx):
+    return ctx.observe(DECODE, ue_identity=ctx.subject.supi, psi=ctx.input.pduSessionId,
+                       parse_n1="1", n1_sm=ctx.input.n1Sm)
+
+
+@node
+def apply_delta(ctx, parsed):
+    return ctx.operation(APPLY, ue_identity=ctx.subject.supi, psi=ctx.input.pduSessionId,
+                         qos_flows_delta="1", **{field: parsed.output[field] for field in FIELDS})
+
+
+@node
+def validate_goal(ctx, parsed, applied):
+    if ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)}) is not Verdict.PASS:
+        return ctx.stop()
+    if ctx.postcondition(qos_delta_applied, evidence={
+        "applied": (applied, APPLIED), "parsed": (parsed, PARSED),
+    }) is not Verdict.PASS:
+        return ctx.stop()
+    return ctx.succeed()
+
+
+@procedure
+def modify(ctx):
+    if ctx.precondition(admitted, supi=ctx.subject.supi, request=ctx.input) is not Verdict.PASS:
+        return ctx.stop()
+    parsed = decode(ctx)
+    if parsed.status is not CallStatus.OK:
+        return ctx.stop()
+    if ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)}, goal=False) is not Verdict.PASS:
+        return ctx.stop()
+    applied = apply_delta(ctx, parsed)
+    if applied.status is not CallStatus.OK:
+        return ctx.stop()
+    return validate_goal(ctx, parsed, applied)
+
+
+CONTRACT = SkillContract("test.modify", ModifyRequest, (DECODE, APPLY), (n1_parsed, qos_delta_applied))
+INVOCATION = Invocation("run-1", "test.modify", ModifyRequest(1, "UE_INITIATED", "2e0101c9"), Subject("test-supi"))
+
+
+def run(host, entry=modify, invocation=INVOCATION, contract=CONTRACT):
+    return run_procedure(entry, host=host, invocation=invocation, contract=contract,
+                         installed_capabilities=(DECODE, APPLY))
+
+
+def test_modify_matches_both_verified_results_and_retains_receipt():
+    host = TestHost()
+    result = run(host)
+    assert result.outcome.status is RunStatus.SUCCEEDED
+    assert result.outcome.mutations[0].state is CommitState.COMMITTED
+    assert result.outcome.mutations[0].receipt.ref == "original-receipt"
+    assert result.checks[-1].evidence == (f"run-1/2/{APPLIED}", f"run-1/1/{PARSED}")
+    assert [item.status for item in result.nodes] == ["RETURNED"] * 3
+    assert [item[0] for item in host.calls] == [DECODE, APPLY]
+    assert host.calls[0][1]["ue_identity"] == "test-supi"
+    assert {name: host.calls[1][1][name] for name in FIELDS} == TARGET
+
+
+def test_already_retains_verified_no_effect():
+    result = run(TestHost(state="ALREADY"))
+    assert result.outcome.status is RunStatus.SUCCEEDED
+    assert result.outcome.mutations[0].state is CommitState.NO_EFFECT
+
+
+def test_missing_receipt_cannot_report_success():
+    result = run(TestHost(proof=False))
+    assert result.outcome.status is RunStatus.UNRESOLVED
+    assert result.outcome.mutations[0].state is CommitState.OUTCOME_UNKNOWN
+
+
+def test_exact_field_mismatch_preserves_commit_but_fails_goal():
+    result = run(TestHost(applied={"gfbr_ul": "0100000"}))
+    assert result.outcome.status is RunStatus.FAILED
+    assert result.checks[-1].verdict is Verdict.FAIL
+    assert result.outcome.mutations[0].state is CommitState.COMMITTED
+
+
+def test_unverified_decode_blocks_mutation():
+    host = TestHost(guarantees=False)
+    result = run(host)
+    assert result.outcome.status is RunStatus.UNRESOLVED
+    assert result.checks[-1].reason == "EVIDENCE_UNAVAILABLE"
+    assert [item[0] for item in host.calls] == [DECODE]
+
+
+def test_untrusted_subject_blocks_host_calls():
+    host = TestHost()
+    result = run(host, invocation=replace(INVOCATION, subject=Subject("")))
+    assert result.outcome.status is RunStatus.FAILED
+    assert host.calls == []
+
+
+def test_forged_and_foreign_call_results_are_rejected():
+    originals = []
+
+    @procedure
+    def capture(ctx):
+        originals.append(decode(ctx))
+        return ctx.fail("TEST_CAPTURE")
+
+    host = TestHost()
+    run(host, capture)
+    for result in (originals[0], CallResult(CallStatus.OK, originals[0].output)):
+        @procedure
+        def use(ctx):
+            ctx.postcondition(n1_parsed, evidence={"result": (result, PARSED)})
+            return ctx.succeed()
+
+        report = run(host, use)
+        assert report.outcome.status is RunStatus.UNRESOLVED
+        assert report.checks[-1].reason == "EVIDENCE_UNAVAILABLE"
+
+
+def test_goal_cannot_omit_a_required_check():
+    @procedure
+    def missing_goal(ctx):
+        parsed = decode(ctx)
+        ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)})
+        return ctx.succeed()
+
+    result = run(TestHost(), missing_goal)
+    assert result.outcome.status is RunStatus.FAILED
+    assert result.outcome.reason == "INCOMPLETE_GOAL_CHECKS"
+
+
+def test_later_observation_invalidates_goal_checks():
+    @procedure
+    def stale_goal(ctx):
+        ctx.postcondition(n1_parsed, observation=decode(ctx))
+        decode(ctx)
+        return ctx.succeed()
+
+    only_decode = replace(CONTRACT, goal_checks=(n1_parsed,))
+    result = run(TestHost(), stale_goal, contract=only_decode)
+    assert result.outcome.reason == "STALE_GOAL_CHECK"
+
+
+def test_checks_consume_runtime_snapshot():
+    @procedure
+    def change_output(ctx):
+        parsed = decode(ctx)
+        parsed.output["requested_kind"] = "untrusted change"
+        ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)})
+        return ctx.succeed()
+
+    result = run(TestHost(), change_output, contract=replace(CONTRACT, goal_checks=(n1_parsed,)))
+    assert result.outcome.status is RunStatus.SUCCEEDED
