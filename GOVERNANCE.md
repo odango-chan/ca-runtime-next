@@ -66,12 +66,12 @@ An in-memory Owner/Provider may be used only in tests, including a test of the e
 The following CA semantics are mandatory even in the smallest Demo:
 
 - Keep **Precondition**, **Operation**, **Observation**, and **Postcondition** distinct.
-- `@check` is a core authoring decorator for pure check functions. Precondition and Postcondition evaluate these functions, which return `PASS`, `FAIL`, or `UNKNOWN` (never `bool`); execution Outcomes are a separate type/concept. Check functions may be colocated in `procedure.py` or imported from an optional helper module; `checks.py` is not mandatory.
+- `@check` is a lightweight core authoring marker. `ctx.precondition()` and `ctx.postcondition()` accept only `@check` callables; unmarked callables or `@node`/`@procedure` callables used as Checks fail the Run with a diagnostic. The three core decorators are mutually exclusive, and direct Python calls to a `@check` function do not record a Runtime Verdict. A Check returns `PASS`, `FAIL`, or `UNKNOWN` (never `bool`); an exception becomes `UNKNOWN`/`UNRESOLVED`, while `bool`, `None`, or another non-`Verdict` return becomes an invalid Check result/`FAILED`. Execution Outcomes remain separate. Check functions may be colocated in `procedure.py` or imported from an optional helper module; `checks.py` is not mandatory.
 - Preserve uncertainty. Unknown facts or uncertain execution results do not become success by default.
 - Evidence retains provenance and is verified at the appropriate Host/Owner boundary.
 - Mutating Operations must produce or reference a Receipt.
 - Host enforces authorization and the Receipt-based Mutation guard. Only verified `NOT_COMMITTED` following reconciliation permits an explicitly authorized retry of an uncertain effect. Confirmed `COMMITTED` blocks duplicate dispatch.
-- Run success requires a goal Postcondition aggregate of `PASS` after the final Operation.
+- Run success requires at least one goal Postcondition aggregate of `PASS` for the latest successful Host-verified Observation epoch after the final Operation. A later successful Observation invalidates all earlier goal PASS results; checks must be re-evaluated against the latest Observation before success.
 - Capability identity and its Callable contract are owned by the canonical Owner/Provider package; a Skill declares a dependency rather than inventing a duplicate identity.
 - Protocol decoding does not become a Skill-selection shortcut: `when()` sees only Host-validated selection inputs and does not call a Codec or external Tool.
 

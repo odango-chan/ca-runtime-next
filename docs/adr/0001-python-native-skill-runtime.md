@@ -79,8 +79,11 @@ Before describing this architecture as implemented, the repository must contain 
 
 - input validation and selection with zero/one/multiple matches, exceptions and non-Boolean returns;
 - Node registration, repeated invocation identity and exception outcomes;
-- distinction between check verdicts and execution Outcomes;
+- distinction between Check Verdicts and Execution Outcomes;
+- `@check` marker enforcement: unmarked callables and `@node`/`@procedure` callables are rejected by stage APIs; decorator combinations fail binding; direct calls do not record Runtime Verdicts;
+- Check result mapping: raised exception → `UNKNOWN`/`UNRESOLVED` (exit 3); `bool`, `None` or other non-`Verdict` return → invalid result/`FAILED` (exit 1); explicit `FAIL` → `FAILED`; explicit `UNKNOWN` → `UNRESOLVED`;
 - all four stages, including an OK Operation with a FAIL or UNKNOWN Postcondition;
+- success-gate invalidation: a later successful Observation invalidates earlier goal Postcondition PASS results; `ctx.succeed()` cannot succeed until goal checks are re-evaluated against the latest Observation epoch;
 - preservation of UNKNOWN;
 - Evidence provenance/verification boundary;
 - Mutation Receipt binding, duplicate dispatch prevention and all three Reconcile branches with a test-only in-memory Owner;

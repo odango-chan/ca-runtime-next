@@ -78,7 +78,7 @@ def main(ctx):
     return prepare_transfer(ctx)
 ~~~
 
-`@check` marks a pure check callable; it must return `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN`, never a Boolean. `ctx.precondition()` and `ctx.postcondition()` accept these decorated functions. The decorator identifies the callable's role but does not prove purity or create a sandbox. This target example assumes `READ_TRANSFER` supplies Host-verified facts about the transfer. After an OK Operation, a Postcondition `FAIL` yields `FAILED` and `UNKNOWN` yields `UNRESOLVED`. See the [stage API and success gate](docs/architecture.md#4-four-execution-stages).
+`@check` is a lightweight marker required by both `ctx.precondition()` and `ctx.postcondition()`. Those APIs reject an unmarked callable, or one marked `@node`/`@procedure`, as `INVALID_CHECK_CALLABLE` and terminate the Run as `FAILED` (exit 1). The three core decorators are mutually exclusive; combining them on one callable fails binding. Calling a `@check` function directly is ordinary Python evaluation and records no Runtime Check Verdict. The marker does not prove purity or create a sandbox. A Check must return `Verdict.PASS`, `Verdict.FAIL`, or `Verdict.UNKNOWN`, never a Boolean. When evaluated through either stage API, if a Check raises, Runtime records `UNKNOWN` (`CHECK_EXCEPTION`) and the Run becomes `UNRESOLVED` (exit 3). If it returns `bool`, `None`, or any other non-`Verdict` value, Runtime records `INVALID_CHECK_RESULT` and the Run becomes `FAILED` (exit 1). `Verdict.FAIL` yields `FAILED` (exit 1); `Verdict.UNKNOWN` yields `UNRESOLVED` (exit 3); only `PASS` continues. This target example assumes `READ_TRANSFER` supplies Host-verified facts about the transfer. For example, passing `plain_function` to `ctx.postcondition(plain_function, observation=observed)` is invalid even if it returns a `Verdict`: the callable lacks the `@check` marker, so the Run fails with `INVALID_CHECK_CALLABLE` (exit 1). See the [stage API and success gate](docs/architecture.md#4-four-execution-stages).
 
 ## Runtime boundaries
 
@@ -106,7 +106,7 @@ The prototype enforces these execution rules:
 - Evidence must retain provenance and be verified at the appropriate Host/Owner boundary; procedure code cannot self-certify evidence.
 - Mutations produce or reference a Receipt. An `OUTCOME_UNKNOWN` mutation must be reconciled before any retry.
 
-Not every Node needs all four stages. The Run requires a goal Postcondition aggregate of `PASS` after the last Operation to succeed.
+Not every Node needs all four stages. Every successful Host-verified Observation creates a new observation epoch and invalidates all earlier goal Postcondition results, just as a later Operation does. To succeed, the Run requires at least one goal Postcondition evaluated against the latest successful Observation epoch; every goal check in that epoch must be `PASS`, and no later Operation or successful Observation may occur before termination. If a new successful Observation occurs after a Postcondition `PASS`, `ctx.succeed()` without re-evaluating the goal checks against that latest Observation is rejected as `FAILED` (`STALE_GOAL_CHECK`, exit 1).
 
 ## Running the prototype
 
