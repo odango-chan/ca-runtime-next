@@ -7,7 +7,7 @@
 | 验证点 | 测试 |
 |---|---|
 | 可信主体及按原顺序传入六个 QoS 字段 | `test_modify_matches_both_verified_results_and_retains_receipt`、`test_untrusted_subject_blocks_host_calls` |
-| 已提交、无新效果、缺 Receipt 和部分业务失败 | `test_modify_matches_both_verified_results_and_retains_receipt`、`test_already_retains_verified_no_effect`、`test_missing_receipt_cannot_report_success`、`test_exact_field_mismatch_preserves_commit_but_fails_goal` |
+| 已提交、ALREADY、缺 Receipt 和部分业务失败 | `test_modify_matches_both_verified_results_and_retains_receipt`、`test_already_reaches_goal_and_preserves_owner_commit_state`、`test_already_without_verified_receipt_remains_unresolved`、`test_already_with_dispatch_field_fails_the_goal`、`test_pfcp_partial_completion_preserves_original_unknown_receipt`、`test_missing_receipt_cannot_report_success`、`test_exact_field_mismatch_preserves_commit_but_fails_goal` |
 | 证据验真、隔离 Run、调用输出快照 | `test_unverified_decode_blocks_mutation`、`test_forged_and_foreign_call_results_are_rejected`、`test_checks_consume_runtime_snapshot` |
 | Host 私有 N1、缺引用前置停止 | `test_modify_matches_both_verified_results_and_retains_receipt`、`test_missing_private_n1_blocks_mutation` |
 | 完整 Goal 与 Observation 时效 | `test_goal_cannot_omit_a_required_check`、`test_later_observation_invalidates_goal_checks` |
@@ -18,6 +18,10 @@
 python -m pip install ".[test]"
 python -m pytest
 ~~~
+
+## Modify Receipt 与业务结果
+
+Owner 1.6.0 Receipt 的提交状态与 QoS Goal 分开记录。已验真的 `ALREADY` 保留原 `COMMITTED` Receipt。终态 Check 仍要求六个字段与已验证的目标相等，且 `n1n2_dispatched` 字段缺席。只有业务输出而缺原 Receipt 时，或 PFCP 已应用但 N1/N2 失败且提交状态未决时，Runtime 终态为 `UNRESOLVED`。
 
 ## Host 回调验证
 

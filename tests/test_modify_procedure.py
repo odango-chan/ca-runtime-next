@@ -46,7 +46,8 @@ class TestHost:
             return self._reply(invocation, capability, call_id, output, guarantee=PARSED)
 
         receipt = Receipt("original-receipt", invocation.id, call_id, capability.owner_id, capability.capability_id)
-        commit = CommitState.NO_EFFECT if self.state == "ALREADY" else CommitState.COMMITTED
+        commit = (CommitState.OUTCOME_UNKNOWN if self.state == "PFCP_APPLIED_N1N2_FAILED"
+                  else CommitState.COMMITTED)
         output = {**TARGET, "qos_delta_state": self.state}
         if self.state == "APPLIED":
             output["n1n2_dispatched"] = "1"
@@ -153,10 +154,12 @@ def test_modify_matches_both_verified_results_and_retains_receipt():
     assert {name: host.calls[1][1][name] for name in FIELDS} == TARGET
 
 
-def test_already_retains_verified_no_effect():
+def test_already_reaches_goal_and_preserves_owner_commit_state():
     result = run(TestHost(state="ALREADY"))
     assert result.outcome.status is RunStatus.SUCCEEDED
-    assert result.outcome.mutations[0].state is CommitState.NO_EFFECT
+    assert result.outcome.mutations[0].state is CommitState.COMMITTED
+    assert result.outcome.mutations[0].receipt.ref == "original-receipt"
+    assert result.checks[-1].verdict is Verdict.PASS
 
 
 def test_missing_receipt_cannot_report_success():
@@ -250,3 +253,26 @@ def test_missing_private_n1_blocks_mutation():
     assert result.outcome.status is RunStatus.FAILED
     assert result.outcome.reason == "N1_ARTIFACT_UNAVAILABLE"
     assert [item[0] for item in host.calls] == [DECODE]
+
+
+def test_already_without_verified_receipt_remains_unresolved():
+    result = run(TestHost(state="ALREADY", proof=False))
+    assert result.outcome.status is RunStatus.UNRESOLVED
+    assert result.outcome.mutations[0].state is CommitState.OUTCOME_UNKNOWN
+    assert len(result.checks) == 2
+
+
+def test_already_with_dispatch_field_fails_the_goal():
+    result = run(TestHost(state="ALREADY", applied={"n1n2_dispatched": "0"}))
+    assert result.outcome.status is RunStatus.FAILED
+    assert result.checks[-1].verdict is Verdict.FAIL
+    assert result.outcome.mutations[0].state is CommitState.COMMITTED
+
+
+def test_pfcp_partial_completion_preserves_original_unknown_receipt():
+    result = run(TestHost(state="PFCP_APPLIED_N1N2_FAILED"))
+    assert result.outcome.status is RunStatus.UNRESOLVED
+    mutation = result.outcome.mutations[0]
+    assert mutation.state is CommitState.OUTCOME_UNKNOWN
+    assert mutation.receipt.ref == "original-receipt"
+    assert len(result.checks) == 2

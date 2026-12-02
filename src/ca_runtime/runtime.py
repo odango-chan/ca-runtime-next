@@ -209,7 +209,7 @@ class ExecutionContext:
             self._mutations.append(MutationRecord(CommitState.OUTCOME_UNKNOWN, receipt))
             return CallStatus.OUTCOME_UNKNOWN, reason
         self._mutations.append(mutation)
-        if status is CallStatus.OK and mutation.state not in (CommitState.COMMITTED, CommitState.NO_EFFECT):
+        if status is CallStatus.OK and mutation.state is not CommitState.COMMITTED:
             return CallStatus.FAILED, "MUTATION_NOT_COMMITTED"
         return status, reason
 

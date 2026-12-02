@@ -30,7 +30,6 @@ class CommitState(StrEnum):
     COMMITTED = "COMMITTED"
     NOT_COMMITTED = "NOT_COMMITTED"
     OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
-    NO_EFFECT = "NO_EFFECT"
 
 
 @dataclass(frozen=True, eq=False)
