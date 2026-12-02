@@ -27,7 +27,7 @@ my-skill/
     └── procedure.py
 ~~~
 
-`SKILL.md` and explicitly referenced resources are the general Agent entry points. The three Python entry modules are consumed by CA tooling. `@check` is a core Runtime decorator, but check functions are not a separate entry module: define them in `procedure.py` or import them from an optional helper module. Optional `tools/` and `lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` is optional and has no special loader convention.
+`SKILL.md` and explicitly referenced resources are the general Agent entry points. The three Python entry modules are consumed by CA tooling. `@check` is a core authoring decorator, not a separate Runtime entry point; check functions are not a separate entry module: define them in `procedure.py` or import them from an optional helper module. Optional `tools/` and `lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` is optional and has no special loader convention.
 
 ### 2.1 Selection and input validation
 
