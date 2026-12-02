@@ -25,7 +25,7 @@
 ### Receipt 与动作上限
 
 - 已提交 Mutation 必须有可验证的原始 Receipt。可能发出但缺少证明、`PFCP_APPLIED_N1N2_FAILED`，或其他部分完成的结果，需要保留每个已知效果与未决状态。可证明已提交但业务断言失败时，终态保留已提交记录，业务结果为 `FAILED`。提交情况未决时为 `UNRESOLVED`。Host 继续执行原 Receipt 的 Reconcile 和显式重试授权。
-- Modify 的 `ALREADY` 需要 Owner 证明当前目标已经满足、此次未发出 PFCP 或 N1/N2，以及六个目标字段相等。建议扩展 Owner 结果与 Mutation 记录，使 Host 能用原调用 Receipt 记录 `NO_EFFECT`。它可以通过业务 Goal Check，同时保留该调用未提交新效果的事实。重复键仍受 Host 防重约束；`ALREADY` 不会释放未决 Mutation 的键，也不会证明早期调用已提交。这个分支需要在 Owner 合同与 Runtime 结果模型中完成验证。
+- Modify 的 `ALREADY` 由经 Host 验证的 Owner 输出证明目标已满足、`n1n2_dispatched` 缺席且六个目标字段相等。Owner 1.6.0 的成功 `ALREADY` 随原 Receipt 记录为 `COMMITTED`。Runtime 保留该状态，Goal 单独记录 `ALREADY` 表达的业务事实。只看到业务输出时，仍需原调用 Receipt 和输出 Evidence。既有未决键继续由原 Receipt 的 Reconcile 处理。
 - 保留原 Contract 的 32／16／20 阈值。绑定前核实 CA-SL 的计数语义，然后决定如何把它映射到 Runtime 的计数单位。原 YAML 中的 Owner 调用数为 13／2／8，只能用于核对路径。达到上限须在下次调用尝试之前停止，已经提交或未决的效果记录继续保留，超限不会触发自动重试。
 
 ### Host 原 Run 回调
