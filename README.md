@@ -1,8 +1,8 @@
 # CA Runtime Next
 
-**Python-native deterministic execution for Agent Skills — a lightweight technical prototype.**
+**Python-native governed execution for Agent Skills — a lightweight technical prototype.**
 
-CA Runtime Next explores a small Python runtime that can select a Skill through a Python function and execute its deterministic procedure through ordinary Python control flow, with explicit CA execution semantics.
+CA Runtime Next explores a small Python runtime that can select a Skill through a Python function and execute its procedure through ordinary Python control flow, with explicit CA execution semantics.
 
 > **Project status:** design-baseline stage. The package and CLI described below are target interfaces, not a released or currently installable implementation. Do not treat examples as proof that a feature is implemented.
 
@@ -12,80 +12,71 @@ The prototype aims to demonstrate four things:
 
 1. A Skill can expose a small Python selection function.
 2. A selected Skill can execute a Python procedure composed of named nodes.
-3. Runtime boundaries preserve CA semantics: Precondition, Operation, Observation, Postcondition, Outcome, Evidence, Receipt, and Reconcile.
+3. The executed path enforces explicit stage and outcome rules: Precondition, Operation, Observation, Postcondition, Outcome, Evidence, Receipt, and Reconcile.
 4. Protocol-specific behavior is supplied through providers and adapters rather than embedded in the Runtime core.
 
 This repository is intentionally independent during prototyping. Once the design and implementation stabilize, its architecture and integration decisions can be incorporated into `ca-agent-next`, the central CA design and governance repository.
 
 ## Skill layout
 
-The authoring convention follows the familiar Agent Skill layout: a top-level `SKILL.md` plus optional resources. CA-specific Python entry points live under `scripts/` rather than introducing a new root-level Skill format.
-
 ~~~text
 my-skill/
 ├── SKILL.md
-├── scripts/
-│   ├── when.py
-│   ├── contract.py
-│   ├── procedure.py
-│   ├── checks.py          # optional shared checks
-│   ├── tools/             # optional Skill-local tools
-│   │   └── ...
-│   └── lib/               # optional reusable helpers
-│       └── ...
-├── references/            # optional
-└── assets/                # optional
+└── scripts/
+    ├── when.py
+    ├── contract.py
+    └── procedure.py
 ~~~
 
-| File or directory | Responsibility |
-|---|---|
-| `SKILL.md` | Human-readable Skill description and usage guidance; remains useful to non-CA LLMs |
-| `scripts/when.py` | Pure Skill-selection function used by the CA Resolver |
-| `scripts/contract.py` | Declarative Skill contract: input/output types and required Capability references |
-| `scripts/procedure.py` | Executable procedure using `@procedure`, `@node`, and normal Python control flow |
-| `scripts/checks.py` | Optional reusable check functions |
-| `scripts/tools/` | Optional tools local to this Skill |
-| `scripts/lib/` | Optional ordinary Python helpers |
-
-The `tools/` and `lib/` directories are optional. Do not create empty directory layers just to satisfy a template.
+General Agents use `SKILL.md` and its explicitly referenced resources. The three Python entries are loaded by CA tooling. Create `tools/` or `lib/` only when needed. `checks.py` has no standard role.
 
 ### Selection example
 
 ~~~python
-# scripts/when.py
-
 def when(event) -> bool:
-    return (
-        event.intent == "file_transfer"
-        and event.operation == "start"
-    )
+    return event.type == "file_transfer.start" and event.input is not None
 ~~~
 
-The Resolver calls `when(event)` using a Host-validated event projection. It must not call Tools, Capabilities, Providers, or Codecs. A selection exception is a selection error, not an implicit non-match.
+The Host validates the request before projecting it to `SelectionEvent`. The [selection and binding rules](docs/architecture.md#21-selection-and-input-validation) describe typed input and explicit errors. The [thin Skill contract](docs/architecture.md#22-thin-skill-contract) references canonical Owner/Provider objects also used by the Procedure.
 
 ### Procedure example
 
 ~~~python
 # scripts/procedure.py
+from ca_runtime import Verdict, node, procedure
+from demo_owner.capabilities import PREPARE_TRANSFER, READ_TRANSFER
 
-from ca_runtime import node, procedure
+
+def ready(file_id):
+    return Verdict.PASS if file_id else Verdict.FAIL
+
+
+def transfer_is_prepared(state):
+    return Verdict.PASS if state.prepared else Verdict.FAIL
+
 
 @node
 def prepare_transfer(ctx):
-    return ctx.operation(
-        PREPARE_TRANSFER,
-        file_id=ctx.input.file_id,
-    )
+    if ctx.precondition(ready, file_id=ctx.input.file_id) is not Verdict.PASS:
+        return ctx.stop()
+    attempted = ctx.operation(PREPARE_TRANSFER, file_id=ctx.input.file_id)
+    if attempted.outcome.status != "OK":
+        return ctx.stop()
+    observed = ctx.observe(READ_TRANSFER, file_id=ctx.input.file_id)
+    if observed.outcome.status != "OK":
+        return ctx.stop()
+    goal = ctx.postcondition(transfer_is_prepared, observation=observed)
+    if goal is Verdict.PASS:
+        return ctx.succeed()
+    return ctx.stop()
+
 
 @procedure
 def main(ctx):
-    prepared = prepare_transfer(ctx)
-    if not prepared.succeeded:
-        return ctx.resolve(prepared)
-    return ctx.outcome.succeeded()
+    return prepare_transfer(ctx)
 ~~~
 
-This illustrates the intended authoring style only. The decorators and Runtime API are not yet implemented in this repository.
+This target example assumes `READ_TRANSFER` supplies Host-verified facts about the transfer. After an OK Operation, a Postcondition `FAIL` yields `FAILED` and `UNKNOWN` yields `UNRESOLVED`. See the [stage API and success gate](docs/architecture.md#4-four-execution-stages).
 
 ## Runtime boundaries
 
@@ -98,14 +89,14 @@ This illustrates the intended authoring style only. The decorators and Runtime A
 - **Codec Provider:** handles NAS/NGAP encoding and decoding through codec-specific result contracts; NAS/NGAP are not represented as OpenAPI.
 - **Ingress Plugin:** adapts inbound interfaces, for example the AMF-specific `ca-ngc-plugin` route, into a Host Invocation.
 
-A Skill declares which Capability objects it requires. It does not redefine Provider-owned Capability contracts. Skill-local Tools remain distinct from shared Capabilities; external side effects that require authorization, ownership, Evidence, or Receipt handling must go through the Host/Capability boundary.
+Procedure calls travel through ExecutionContext, HostPort and then Provider/Owner. A Skill declares which Capability objects it requires. It does not redefine Provider-owned Capability contracts. Skill-local Tools remain distinct from shared Capabilities; external side effects that require authorization, ownership, Evidence, or Receipt handling must go through the Host/Capability boundary.
 
 ## Core semantic requirements
 
-The prototype may be small, but it must not erase CA's execution semantics:
+The prototype enforces these execution rules:
 
 - **Precondition** checks whether an operation may begin.
-- **Operation** invokes a declared Capability or other explicitly governed action.
+- **Operation** invokes a declared Capability through the Host.
 - **Observation** obtains actual state or execution facts; it is not merely another predicate.
 - **Postcondition** evaluates whether the intended result has been achieved.
 - Check verdicts distinguish `PASS`, `FAIL`, and `UNKNOWN`. Execution Outcomes are a separate concept.
@@ -113,21 +104,16 @@ The prototype may be small, but it must not erase CA's execution semantics:
 - Evidence must retain provenance and be verified at the appropriate Host/Owner boundary; procedure code cannot self-certify evidence.
 - Mutations produce or reference a Receipt. An `OUTCOME_UNKNOWN` mutation must be reconciled before any retry.
 
-Not every Node needs all four stages. The stages are semantically distinct; do not invent an Observation when the real procedure has none.
+Not every Node needs all four stages. The Run requires a goal Postcondition aggregate of `PASS` after the last Operation to succeed.
 
 ## Running the prototype
 
-The intended CLI shape is:
-
 ~~~bash
 ca dispatch ./skills --input request.json
-ca run ./skills/file-transfer/scripts/procedure.py --input request.json
+ca run ./skills/file-transfer --input request.json
 ~~~
 
-- `ca dispatch` evaluates candidate Skills and requires an unambiguous match.
-- `ca run` executes a specifically selected Procedure without Skill discovery.
-
-**These commands are design targets, not currently available commands.** Do not publish installation instructions or claim a runnable release until the package, entry points, and tests actually exist.
+These are target commands. See the [CLI contract](docs/architecture.md#7-cli-target) for validation and result codes.
 
 ## Demo scope and non-goals
 
@@ -141,7 +127,7 @@ In scope for the first useful vertical slice:
 - minimal Evidence and Mutation Receipt/Reconcile boundaries;
 - a small CLI;
 - basic structured execution records;
-- focused automated tests and one reproducible end-to-end example.
+- focused automated tests and one reproducible end-to-end example. An in-memory Owner is a test fixture only.
 
 Explicitly out of scope unless a concrete demo requirement proves otherwise:
 
@@ -161,11 +147,11 @@ These exclusions do **not** relax the core semantic requirements above.
 
 ## Trust and execution model
 
-Python Skill files are executable trusted code. Importing a Python module can execute top-level statements. The initial prototype is therefore **trusted-code-only** and is **not a sandbox**. Keep module imports and `when()` side-effect-free by convention and tests. Do not load untrusted third-party Skill code and do not claim isolation or sandbox guarantees.
+Trusted Skill entry modules and their imports must be side-effect-free at load time. At execution, Skill code and local helpers may use only pure computation on explicit inputs and the documented Runtime API. Direct filesystem reads or writes, network, subprocesses, ambient clock and randomness, and mutable global state are outside the authoring contract. Route required external facts and effects through an authorized Host Capability. Review and focused tests check this convention. Python code runs with process privileges, without a sandbox or a static proof of conformance, determinism, or path coverage.
 
 ## Compatibility boundary
 
-The Python Skill convention in this repository is a new prototype direction. It does not silently change, replace, or migrate the existing CA-SL 1.6.0 YAML contract semantics. Any future compatibility or migration work requires a separate, explicit decision.
+The Python prototype is a separate authoring and selection convention. It evaluates dynamic paths and is not equivalent to the CA-SL 1.6.0 static DAG. See the [compatibility boundary](docs/architecture.md#10-relationship-to-ca-sl-160-and-ca-agent-next).
 
 ## Development status
 

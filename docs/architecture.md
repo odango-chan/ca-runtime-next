@@ -1,8 +1,8 @@
 # CA Runtime Next — Architecture Baseline
 
-**Status:** prototype design baseline  
-**Scope:** Python-native Skill selection and deterministic execution  
-**Non-goal:** production-grade Runtime platform
+- **Status:** prototype design baseline
+- **Scope:** Python-native Skill selection and governed dynamic execution
+- **Non-goal:** production-grade Runtime platform
 
 This document records the intended first prototype architecture. It is not evidence that the described APIs or adapters are already implemented.
 
@@ -12,7 +12,7 @@ This document records the intended first prototype architecture. It is not evide
 - Keep the authoring surface small: `when()`, a declarative Skill contract, `@procedure`, and `@node`.
 - Use Python function calls and normal control flow as the executed path; do not require authors to maintain a separate graph description.
 - Keep Runtime core small and local-first.
-- Preserve CA execution semantics and explicit uncertainty.
+- Enforce the stage, authorization and outcome rules on the path actually executed.
 - Keep protocol-specific implementations outside the Runtime core.
 - Use a familiar Agent Skill directory layout so `SKILL.md` remains useful to other LLM/Agent environments.
 
@@ -21,172 +21,105 @@ This document records the intended first prototype architecture. It is not evide
 ~~~text
 my-skill/
 ├── SKILL.md
-├── scripts/
-│   ├── when.py
-│   ├── contract.py
-│   ├── procedure.py
-│   ├── checks.py       # optional
-│   ├── tools/          # optional Skill-local tools
-│   └── lib/            # optional helpers
-├── references/         # optional
-└── assets/             # optional
+└── scripts/
+    ├── when.py
+    ├── contract.py
+    └── procedure.py
 ~~~
 
-Do not add another mandatory CA-specific directory layer below `scripts/`. Keep the standard Skill surface recognizable. `tools/`, `lib/`, `references/`, and `assets/` are optional and should exist only when needed.
+`SKILL.md` and explicitly referenced resources are the general Agent entry points. The three Python entry modules are consumed by CA tooling. Optional `tools/` and `lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` has no standard role or loader convention.
 
-### 2.1 `scripts/when.py` — selection
+### 2.1 Selection and input validation
 
-Expose a plain function:
+The Host maps an authenticated ingress Invocation to a read-only `SelectionEvent(type: str, input: TypedRequest | None)`. The Host maps the ingress route to a registered, nonempty event type and validates the request against that type's shared request schema before calling the Resolver. The Demo declares one schema per event type in Host configuration so selection can use typed input without loading a Skill's Contract or Provider. For `file_transfer.start`, input requires a nonempty string `file_id`. The form with no input is allowed only for an event type configured without a request schema. Reject unregistered types, unexpected fields, missing or null required input, and invalid field values as `INVALID_REQUEST`. For an input-free type, missing and null input both project to `None`. Identity, credentials, raw headers and internal Invocation state stay with the Host.
 
 ~~~python
 def when(event) -> bool:
-    return (
-        event.intent == "file_transfer"
-        and event.operation == "start"
-    )
+    return event.type == "file_transfer.start" and event.input is not None
 ~~~
 
-Rules:
+The Resolver evaluates only the installed candidates' independent `when.py` modules. Each must export a callable named `when` and return an actual `bool`. A missing entry, import error, exception or other return type aborts selection as `SELECTION_ERROR`, even if another candidate matched. After all candidates were evaluated successfully, zero matches returns `NO_SKILL_MATCHED`, two or more returns `AMBIGUOUS_SKILL_MATCH`, and one proceeds to binding. Selection errors create no Run. Selection imports must not reach the Contract, Procedure, Provider, Codec or Tool modules, and `when()` may use only its event and pure helpers. The prototype uses no priority, semantic fallback or LLM disambiguation. This is a Python prototype selection protocol, including its Host-level schema and match policies.
 
-- The Resolver calls `when(event)` using a Host-validated event projection.
-- Return a real Boolean. Do not use an implicit priority or "first match wins" rule to hide ambiguous selection.
-- Zero matches produces `NO_SKILL_MATCHED`; multiple matches produces `AMBIGUOUS_SKILL_MATCH`.
-- Exceptions are Selection Errors, not silent `False` results.
-- The function must be deterministic and side-effect-free: no current-time/random inputs, file/network writes, Tool calls, Capability calls, Provider calls, or Codec calls.
-- This is a trusted-code convention enforced by review/tests, not a Python sandbox. Importing the module can execute top-level code, so imports must also be side-effect-free.
+### 2.2 Thin Skill contract
 
-Separating `when.py` allows the Resolver to load selection logic without importing the Procedure module or initializing execution Providers.
-
-### 2.2 `scripts/contract.py` — Skill contract
-
-Expose a declarative Python contract object. Its initial responsibilities are:
-
-- Skill input and output types/schema;
-- required Capability references;
-- only those Skill-level constraints that are necessary for the Demo.
-
-A Skill references canonical Capability objects exported by a Provider SDK or Capability Catalog. It must not redefine the Capability identity or duplicate its behavior contract. The Provider/Owner remains responsible for the Capability's arguments, result schema, Outcome semantics, mutation behavior, Evidence requirements, and Receipt guarantees.
-
-The contract does not list internal Nodes. Nodes are Procedure implementation details, not Skill-level public dependencies.
-
-The contract is not the existing CA-SL 1.6.0 YAML contract. This Python object is a separate prototype convention. Existing CA-SL 1.6.0 YAML semantics remain unchanged.
-
-### 2.3 `scripts/procedure.py` — execution
-
-Use ordinary Python functions and control flow, with two decorators:
+The selected Skill exports one `SkillContract(event_type: str, request_schema: type | None, capabilities: tuple[Capability, ...])` as `CONTRACT`. The request schema is the shared request type registered for the event type. The Host checks that the bound contract agrees with the validated event type and schema before starting a Run. A mismatch, unavailable binding or noncanonical reference is `BINDING_ERROR`. Skill context for this Demo is the typed input and Runtime-managed Invocation. No separate context schema is needed.
 
 ~~~python
-from ca_runtime import node, procedure
+# scripts/contract.py
+from ca_runtime import SkillContract
+from demo_owner.capabilities import PREPARE_TRANSFER, READ_TRANSFER
+from demo_requests import StartTransferRequest
 
-@node
-def parse_n1(ctx):
-    return ctx.operation(
-        N1_MODIFY_PARSE,
-        supi=ctx.input.supi,
-        pdu_session_id=ctx.input.pdu_session_id,
-    )
-
-@node
-def apply_qos_delta(ctx, parsed):
-    return ctx.operation(
-        QOS_DELTA,
-        qfi=parsed.qfi,
-        five_qi=parsed.five_qi,
-    )
-
-@procedure
-def main(ctx):
-    parsed = parse_n1(ctx)
-    if not parsed.succeeded:
-        return ctx.resolve(parsed)
-
-    applied = apply_qos_delta(ctx, parsed.output)
-    return ctx.resolve(applied)
+CONTRACT = SkillContract(
+    event_type="file_transfer.start",
+    request_schema=StartTransferRequest,
+    capabilities=(PREPARE_TRANSFER, READ_TRANSFER),
+)
 ~~~
 
-The example shows the intended style only; the package is not yet implemented.
+The example package names illustrate intended imports. A canonical Capability is an immutable reference exported by its installed Owner/Provider package. The Host binds each trusted export to exactly one Callable and rejects a second Capability for that same Callable. It checks object identity against that export, including when a Procedure uses the reference. Identity, Callable ID, argument/result schemas, mutation classification, Outcome, Evidence and Receipt contracts belong to the Owner/Provider. A Skill cannot declare substitute objects, string IDs, duplicate Capability contracts or internal Nodes as dependencies. There is no separate Capability Catalog.
 
-- `@procedure` identifies the Skill execution entry point.
-- `@node` identifies a separately recorded execution boundary.
-- The default Node identity is derived from the Skill identity, Procedure identity, and Python function qualified name. Authors do not need to repeat string Node IDs.
-- Renaming a function changes its derived Node identity. Persisted execution records must be bound to the code/Skill version; cross-version resume must not assume a renamed Node is the same operation.
-- An explicit Node identity override may be considered only for a demonstrated need for identity stability across refactors; it is not required in the initial authoring model.
-- Python function calls, `if`, and `match` determine the actual execution path. The Runtime records the path actually taken; it does not build a static graph or guarantee whole-program static analysis.
-- A Node need not contain every stage. Stages are explicit when present and must not be fabricated merely to fill a template.
+### 2.3 Procedure, Nodes and exceptions
 
-### 2.4 `checks.py`, `tools/`, and `lib/`
+The Procedure module must register exactly one module-level `@procedure` entry `(ctx: ExecutionContext) -> ExecutionOutcome`. Missing or multiple entries and duplicate Node registrations fail binding. Only module-level functions in the Procedure module may register as `@node`. Ordinary helper functions remain available for pure computation. Node calls can repeat in bounded loops or call another registered Node. Recursive activation of a Node already on the call stack is rejected.
 
-- `checks.py` contains optional reusable, preferably pure check functions.
-- `tools/` contains Skill-local utilities. Ordinary local computation or local file processing may live here.
-- `lib/` contains reusable helpers and data models that are not tools.
-- Local Tools are not shared Capabilities and do not acquire Capability identity merely because they are Python functions.
-- A Tool that performs a governed external side effect, requires authorization, has an Owner, or needs Evidence/Receipt handling must use the Host/Capability boundary rather than bypassing it.
+A `nodeId` is the tuple of Skill ID, Procedure qualified name and Node qualified name. At Node entry the Runtime allocates a strictly increasing, Invocation-wide index starting at 1. The record key is `(invocationId, nodeId, index)`; each record includes the parent index (if any), entry and exit status, and Skill/code version. Separate runs have separate Invocation IDs. Renaming changes the logical identity.
 
-## 3. Runtime components
+A Node returns ordinary data to its caller, including a context-minted Outcome if the caller will propagate it. Only the Procedure returns a terminal Outcome minted by its current context. An invalid Procedure return or uncaught exception terminates the Run and closes active Node records. Use `FAILED` for a known local error when no uncertain effect or required unknown check exists. Preserve `UNRESOLVED` for an unknown required check or Mutation, including a lost response after possible submission. A known committed Mutation retains its commit state and Receipt even if later Python code fails. Host dispatch errors must be classified by the Host as definitely unsent or potentially submitted. Catching a Python exception does not clear a Runtime-recorded blocking result.
 
-### Resolver
+The [README example](../README.md#procedure-example) illustrates these target interfaces.
 
-- Discovers the installed/available Skill candidates for the current Host context.
-- Loads and evaluates each candidate's `when()`.
-- Operates only on the validated event projection.
-- Requires an unambiguous selection.
-- Does not load or execute the selected Procedure until selection succeeds.
+## 3. Runtime components and Host port
 
-### Execution Runtime
+The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership, orchestrates stages and records the actual path. Host validates Invocation and bindings, owns authorization, Evidence and Receipt verification, coordinates reconciliation, and owns the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Transport, SBI, Codec and Ingress remain separate adapters.
 
-- Loads the selected Skill's Procedure.
-- Invokes the `@procedure` entry point.
-- Wraps `@node` calls with Node lifecycle recording.
-- Exposes Precondition, Operation, Observation, and Postcondition APIs through the Execution Context.
-- Records basic structured execution events and the actual Python call path.
-- Does not require a custom Compiler, Python AST frontend, Graph IR, or LangGraph.
+~~~python
+class HostPort(Protocol):
+    def authorize(self, invocation: Invocation, capability: Capability,
+                  args: Mapping) -> Authorization | None: ...
+    def invoke(self, authorization: Authorization) -> CallResult: ...
+    def verify_evidence(self, invocation: Invocation, evidence: Evidence,
+                        expected: EvidenceScope) -> bool: ...
+    def reconcile(self, invocation: Invocation, receipt: Receipt) -> CommitState: ...
+~~~
 
-### Host
-
-- Creates and validates Invocation context.
-- Supplies the validated event/input projection.
-- Enforces authorization for governed Capability calls.
-- Mediates Evidence and Receipt provenance/verification boundaries.
-- Coordinates reconciliation for uncertain Mutation outcomes.
-- Owns the external response/delivery obligation.
-
-### Capability and Provider layer
-
-- Capability identity is stable and Provider/Catalog-owned.
-- The current CA model's Capability-to-Callable one-to-one relationship remains the identity rule.
-- A Skill's `contract.py` declares references to required Capability objects; the Procedure uses those same objects.
-- Provider implements the Callable and reports the declared result/Outcome contract.
-- Runtime checks that Procedure usage is within the Skill's declared requirements and that Provider contracts are available.
+`Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request yields `None`, which the context records as `DENIED` without dispatch. Host consumes the grant, enforces the Mutation guard, validates Provider results and checks the Receipt binding before exposing a result. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. `CallResult` contains `outcome: ExecutionOutcome`, `output: object | None`, and zero or more Host-verified Evidence records. The Runtime records results, but does not itself attest facts or decide authorization.
 
 ## 4. Four execution stages
 
-| Stage | Responsibility | Important distinction |
+| Context method | Return | Runtime behavior |
 |---|---|---|
-| Precondition | Determine whether the operation is allowed/ready to start | A failed or unknown precondition must not silently proceed |
-| Operation | Invoke the declared action/Capability | Governed external side effects pass through Host authorization |
-| Observation | Obtain actual state or execution facts | Observation is an action/read, not merely a Boolean predicate |
-| Postcondition | Evaluate whether the required result was achieved | A successful call does not by itself prove the business goal |
+| `precondition(check, **facts)` | `Verdict` | Evaluate a pure readiness check. A required `FAIL` or `UNKNOWN` blocks Operation. |
+| `operation(capability, **args)` | `CallResult` | Invoke a declared Capability through HostPort, and record the call outcome and any Receipt. |
+| `observe(capability, **args)` | `CallResult` | Invoke a declared read-only Capability through HostPort. Obtain facts and verified Evidence for checks. |
+| `postcondition(check, *, observation)` | `Verdict` | Evaluate a pure goal check against authoritative facts held by the context. |
 
-The four stages are semantic roles, not a requirement that every Node mechanically executes four functions. A real flow may omit an unnecessary Observation or may have an Observation-focused Node.
+The check is a pure callable returning `PASS`, `FAIL` or `UNKNOWN`. Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. Runtime accepts only an OK Observation result issued by the current context after the last Operation (or in the current read-only flow). It supplies the result's verified output as the sole argument to the Postcondition callable. Missing, stale or unverified required facts yield `UNKNOWN` before evaluation. A raised check exception or invalid return is recorded as an unknown check with a diagnostic.
 
-### Check verdicts and execution Outcomes
+Nodes may use only the stages they need. To return `SUCCEEDED`, the Procedure must evaluate a goal Postcondition after its last Operation (or after obtaining the goal facts in a read-only flow). The aggregate for the current execution must contain at least one goal check; all goal checks recorded in that interval must be `PASS`. Each Operation invalidates earlier success evidence for this gate, so an earlier Node invocation cannot supply a stale PASS. `ctx.succeed()` and Procedure termination both enforce the gate. A blocked, failed or uncertain required stage precludes success. Operation success, `COMMITTED` or a Node return value alone cannot satisfy the gate.
 
-Keep check verdicts separate from execution Outcomes:
+The Procedure can return `ctx.fail(reason: str)` for known failure, `ctx.unknown(reason: str)` for unresolved facts or effects, or `ctx.stop()` to propagate the recorded blocking stage result. All return `ExecutionOutcome`. For a known denial, the terminal status is `SAFE_STOPPED`; for a known call or check failure it is `FAILED`. Outstanding uncertainty always yields `UNRESOLVED`, even if Procedure code requests a different terminal status. A success request without any current goal check yields `FAILED` unless outstanding uncertainty or denial determines the terminal result. Calling `ctx.stop()` without a recorded blocker is an invalid termination and follows the same rule.
 
-- Check verdict: `PASS`, `FAIL`, `UNKNOWN`.
-- Execution Outcomes include success, failure, denial, not committed, and outcome unknown as appropriate to the operation contract.
+## 5. Outcome, Evidence, Receipt and Reconcile
 
-Do not collapse these into a single Boolean. An exception, missing observation, or unavailable Evidence must not be guessed into success or failure.
+| Type | Minimal fields and meaning |
+|---|---|
+| `Verdict` | Enum `PASS / FAIL / UNKNOWN`. The result of evaluating a check. |
+| `ExecutionOutcome` | `status`, optional `reason`, and `mutations: tuple[MutationRecord, ...]`, empty when no effect was submitted. Call statuses are `OK / FAILED / DENIED / OUTCOME_UNKNOWN`. A dispatched Mutation can report `OK` only with verified `COMMITTED`. Run statuses are `SUCCEEDED / FAILED / SAFE_STOPPED / UNRESOLVED`. |
+| `MutationRecord` | `commit_state: CommitState` and `receipt: Receipt`. Each Mutation call records its own entry and the Run retains all entries. |
+| `CommitState` | `COMMITTED / NOT_COMMITTED / OUTCOME_UNKNOWN`. Independent of the business verdict. Every dispatched Mutation records a state and Receipt. |
+| `Evidence` | `ref`, `source`, `owner_id`, `scope` (Invocation, Capability and subject), and `observed_at` with a Host-checked freshness bound. Host or Owner produces or validates the record. |
+| `Receipt` | `ref`, `original_invocation_id`, `owner_id`, `capability_id` and `mutation_key`. The key identifies the logical effect across retries, covering the target and intended change. |
 
-## 5. Evidence, Mutation Receipt, and Reconcile
+Host allocates a correlation Receipt before dispatch and binds it to the Owner's result or reconciliation handle when available. A missing response or invalid Receipt after possible submission records `OUTCOME_UNKNOWN` against that original correlation Receipt. A definitely unsent dispatch failure records `FAILED` and releases the reservation. A known pre-dispatch denial has no dispatched Mutation. Neither a transport error nor a malformed response proves `NOT_COMMITTED`.
 
-- Evidence carries provenance and source/Owner identity.
-- Procedure code may request or consume Evidence, but cannot self-assert that its own Evidence is independently verified.
-- Host/Owner boundaries are responsible for the relevant verification guarantees.
-- A mutating Capability produces or references a Receipt with a stable operation identity and enough information to determine what happened.
-- If a Mutation returns `OUTCOME_UNKNOWN`, the Runtime must reconcile using the Receipt/Owner before any retry.
-- Reconciliation may establish committed, not committed, or still unknown. The Runtime must preserve uncertainty if it cannot be resolved.
-- Do not add a generalized retry/compensation framework to the Demo.
+Host derives the stable mutation key from the Owner's operation contract and validated arguments. Before submission, Host reserves the key and rejects duplicate dispatch for a pending, committed or unknown effect in its tracked scope, including a later Invocation with the same key. Runtime blocks further Procedure stages while an effect is unresolved. On an uncertain call, Host may first reconcile using the original Receipt under the appropriate authorization. If Host cannot resolve it before emitting the call result, the Run terminates as `UNRESOLVED` and later reconciliation updates the Host record without rewriting the completed Run. Reconcile has three results:
+
+- `COMMITTED` records the existing effect and keeps duplicate submission blocked. If resolved before the call result, the Host may report `OK` with that verified state and the current Run proceeds via Observation/Postcondition.
+- `NOT_COMMITTED` removes the ambiguity. A fresh, explicitly requested and authorized attempt may proceed.
+- `OUTCOME_UNKNOWN`, an unavailable Owner or an unverifiable reply leaves the key blocked and the Run `UNRESOLVED`.
+
+No automatic retry is implied. A new Invocation does not clear an unresolved key. The Demo must exercise the guard across Invocations within a single Host session. The guard is scoped to one Host session. Cross-process retry and crash recovery are outside the Demo; acceptance of retries must be tested against the original live Host session and Receipt.
 
 ## 6. Protocol and integration boundaries
 
@@ -209,22 +142,18 @@ Additional rules:
 
 ## 7. CLI target
 
-The desired local developer interface is:
-
 ~~~bash
 ca dispatch ./skills --input request.json
-ca run ./skills/example/scripts/procedure.py --input request.json
+ca run ./skills/file-transfer --input request.json
 ~~~
 
-- `ca dispatch`: evaluate candidate `when()` functions, require one match, then execute.
-- `ca run`: run a specifically selected Procedure directly.
-- Both commands should emit a final Outcome and basic structured execution records.
+Both commands take a JSON object with `type` and optional `input` (see Section 2.1). `dispatch` selects from a directory of installed Skills. `run` explicitly selects a Skill directory, skips Resolver matching, and still requires Host validation, Contract binding and authorization. These commands describe target interfaces.
 
-These are target commands only; do not document them as available until implemented and tested.
+Both emit a JSON result with a nullable `runId`, nullable `skillId`, `verdicts`, nullable `outcome`, `evidenceRefs`, `receiptRefs` and an `error` code for pre-run errors. Exit codes are 0 for `SUCCEEDED`, 1 for `FAILED` or `SAFE_STOPPED`, 2 for a pre-run request/selection/binding error and 3 for `UNRESOLVED`.
 
 ## 8. Demo scope and explicit non-goals
 
-The first prototype should demonstrate a real local execution path with a small CLI, basic structured records, focused tests, and one vertical example.
+The first prototype should demonstrate a real local execution path with a small CLI, basic structured records, focused tests, and one vertical example. Use an in-memory Owner/Provider only in tests to exercise commit states and Receipt reconciliation through the real Runtime path.
 
 Do not proactively implement:
 
@@ -244,14 +173,12 @@ These non-goals do not relax the semantic requirements in Sections 4 and 5.
 
 ## 9. Trust model
 
-The initial Runtime executes trusted Python code. Importing `when.py`, `contract.py`, or `procedure.py` can execute top-level Python statements. Decorators do not provide a sandbox.
-
-The prototype does not support untrusted third-party Skill execution and must not claim sandboxing, isolation, or safe execution of hostile code. Keep imports and selection code side-effect-free by convention and tests.
+Trusted Skill entry modules and their imports must be side-effect-free at load time. At execution, Skill code and local helpers may use only pure computation on explicit inputs and the documented Runtime API. Direct filesystem reads or writes, network, subprocesses, ambient clock and randomness, and mutable global state are outside the authoring contract. Route required external facts and effects through an authorized Host Capability. Review and focused tests check this convention. Python code runs with process privileges, without a sandbox or a static proof of conformance, determinism, or path coverage.
 
 ## 10. Relationship to CA-SL 1.6.0 and ca-agent-next
 
 - Existing CA-SL 1.6.0 YAML semantics are unchanged.
-- This repository explores a separate Python-native prototype convention; it is not an implicit format migration.
+- The Python prototype uses dynamic, observed control flow. It is not equivalent to the CA-SL 1.6.0 static DAG, its explicit routes or its static validation guarantees. Selection also differs in Host schema registration and the handling of zero or multiple matches.
 - No YAML compatibility layer is in scope.
 - `ca-runtime-next` is an independent prototype repository for now.
 - After the design and a runnable vertical slice are validated, its stable decisions can be incorporated into `ca-agent-next`, the central CA design/governance/integration repository. This future integration is not part of the current prototype baseline.

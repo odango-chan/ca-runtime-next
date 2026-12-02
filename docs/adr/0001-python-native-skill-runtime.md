@@ -16,23 +16,23 @@ The first release is a Demo, not a production platform. It should validate the C
 
 Adopt a Python-native authoring convention:
 
-- `SKILL.md` remains the human-readable Skill entry point.
-- `scripts/when.py` exports a plain `when(event) -> bool` selection function.
-- `scripts/contract.py` declares Skill input/output types and references to canonical Capability objects.
+- General Agents read `SKILL.md` and explicit resources. The following three Python modules are CA entry points.
+- `scripts/when.py` exports a plain `when(event: SelectionEvent) -> bool` function over a Host-validated type and typed input.
+- `scripts/contract.py` declares the event type, shared request schema and canonical Owner/Provider Capability object references.
 - `scripts/procedure.py` defines the executable Procedure with `@procedure` and independently recorded Nodes with `@node`.
-- Optional `scripts/checks.py`, `scripts/tools/`, and `scripts/lib/` contain reusable checks, Skill-local tools, and helpers.
-- Node identity defaults to the Skill/Procedure/function qualified name; authors do not have to repeat string IDs.
+- Add `scripts/tools/` and `scripts/lib/` only as needed. `checks.py` has no standard role.
+- Node identity defaults to the Skill/Procedure/function qualified name; an Invocation-wide index distinguishes repeat and nested calls.
 - Normal Python calls and control flow define the executed path. The Runtime records the path actually taken.
 
 The Runtime is a small set of cooperating responsibilities:
 
-- Resolver evaluates `when()` on Host-validated event data.
+- Resolver evaluates `when()` independently and requires exactly one match. Invalid requests, evaluation errors and ambiguous selection are explicit failures before a Run.
 - Execution Runtime runs the Procedure and Node lifecycle.
 - Host owns Invocation, authorization, Evidence/Receipt boundaries, reconciliation coordination, and response obligations.
-- Capability/Provider interfaces expose governed external operations.
+- Procedure uses ExecutionContext, which calls HostPort before any Provider/Owner operation.
 - Transport, SBI, Codec, and Ingress implementations remain separate extension boundaries.
 
-Preserve the CA semantics: Precondition, Operation, Observation, Postcondition; explicit check verdicts and execution Outcomes including UNKNOWN; Evidence provenance/verification; Mutation Receipt; and Reconcile-before-retry.
+Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. Business success requires a goal Postcondition aggregate of PASS. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits an explicitly authorized retry only after verified NOT_COMMITTED.
 
 ## Consequences
 
@@ -46,8 +46,8 @@ Preserve the CA semantics: Precondition, Operation, Observation, Postcondition; 
 
 ### Trade-offs and constraints
 
-- Python module import executes code. The prototype is trusted-code-only and is not a sandbox.
-- Without a static Compiler/Graph IR, the prototype does not provide whole-program static path analysis. It records the actual runtime path.
+- Import and execution follow the [trusted-code constraints](../architecture.md#9-trust-model), including pure computation and Runtime APIs only. These constraints rely on review and tests. Python execution is not sandboxed.
+- Actual runtime records do not provide static proof of determinism or CA-SL 1.6.0 DAG and route conformance. Selection uses the prototype's explicit no-match and ambiguity rules.
 - Renaming a Node function changes its default Node identity; persisted records must be associated with a Skill/code version.
 - The Python convention is not a silent replacement for CA-SL 1.6.0 YAML. Existing semantics remain unchanged until a separate migration decision is made.
 
@@ -77,13 +77,13 @@ No HA/clustering/distributed scheduling, production observability stack, multi-t
 
 Before describing this architecture as implemented, the repository must contain a runnable vertical slice and tests covering at least:
 
-- selection: zero/one/multiple matches and selection exceptions;
-- Node lifecycle and default Node identity;
+- input validation and selection with zero/one/multiple matches, exceptions and non-Boolean returns;
+- Node registration, repeated invocation identity and exception outcomes;
 - distinction between check verdicts and execution Outcomes;
-- Precondition/Operation/Observation/Postcondition boundaries;
+- all four stages, including an OK Operation with a FAIL or UNKNOWN Postcondition;
 - preservation of UNKNOWN;
 - Evidence provenance/verification boundary;
-- Mutation Receipt and Reconcile-before-retry behavior;
+- Mutation Receipt binding, duplicate dispatch prevention and all three Reconcile branches with a test-only in-memory Owner;
 - CLI direct-run and dispatch behavior.
 
 Passing these tests validates only the covered behavior. It does not establish production readiness or sandboxing.

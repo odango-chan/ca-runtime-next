@@ -54,11 +54,12 @@ The following are not acceptable:
 - silently converting `UNKNOWN` to `PASS`, `FAIL`, or ordinary `FAILED`;
 - allowing Procedure code to bypass Host authorization for governed external side effects;
 - retrying a Mutation with `OUTCOME_UNKNOWN` before Receipt-based reconciliation;
+- reporting business success without the Runtime's goal Postcondition PASS gate;
 - treating Observation as synonymous with a Boolean check or Postcondition;
 - accepting self-authored Evidence as independently verified Evidence;
 - claiming a Provider, protocol adapter, CLI command, or end-to-end flow is implemented without a runnable test or reproducible evidence.
 
-Mocks and fakes may be used in isolated unit tests when clearly identified. They must not be presented as real Provider integration or end-to-end evidence.
+An in-memory Owner/Provider may be used only in tests, including a test of the end-to-end Runtime path. Such evidence covers the Runtime path and fixture behavior only. Real Provider integration requires its own evidence.
 
 ## 6. Semantic invariants
 
@@ -69,8 +70,9 @@ The following CA semantics are mandatory even in the smallest Demo:
 - Preserve uncertainty. Unknown facts or uncertain execution results do not become success by default.
 - Evidence retains provenance and is verified at the appropriate Host/Owner boundary.
 - Mutating Operations must produce or reference a Receipt.
-- A Mutation with `OUTCOME_UNKNOWN` must be reconciled before any retry.
-- Capability identity and its Callable contract are Provider/Catalog-owned; a Skill declares a dependency rather than inventing a duplicate identity.
+- Host enforces authorization and the Receipt-based Mutation guard. Only verified `NOT_COMMITTED` following reconciliation permits an explicitly authorized retry of an uncertain effect. Confirmed `COMMITTED` blocks duplicate dispatch.
+- Run success requires a goal Postcondition aggregate of `PASS` after the final Operation.
+- Capability identity and its Callable contract are owned by the canonical Owner/Provider package; a Skill declares a dependency rather than inventing a duplicate identity.
 - Protocol decoding does not become a Skill-selection shortcut: `when()` sees only Host-validated selection inputs and does not call a Codec or external Tool.
 
 Not every Node is required to contain all four stages. Implement only the stages the real operation requires, without collapsing their meanings.
@@ -97,18 +99,16 @@ Keep the initial implementation to local execution, a small CLI, basic structure
 
 ## 8. Trust boundary
 
-The prototype executes trusted Python code. Python module import can execute top-level statements; decorators do not create a sandbox. The initial project does not promise isolation for untrusted Skills, third-party code, or hostile dependencies.
+Trusted Skill entry modules and their imports must be side-effect-free at load time. At execution, Skill code and local helpers may use only pure computation on explicit inputs and the documented Runtime API. Direct filesystem reads or writes, network, subprocesses, ambient clock and randomness, and mutable global state are outside the authoring contract. Route required external facts and effects through an authorized Host Capability. Review and focused tests check this convention. Python code runs with process privileges, without a sandbox or a static proof of conformance, determinism, or path coverage.
 
-Keep `when.py` pure and side-effect-free by convention and tests. It may evaluate only the Host-validated event projection. It must not call Tools, Capabilities, Providers, or Codecs. An exception during selection is a selection error, not a non-match.
-
-Do not introduce a security platform or sandbox as speculative DFX in the Demo. Equally, do not describe the trusted-code model as safe for untrusted code.
+Resolver loads only independent selection modules and evaluates only the validated SelectionEvent. Selection exceptions abort selection.
 
 ## 9. Versioning and compatibility
 
 - Use a 0.x version while the public API is experimental.
 - Breaking changes are allowed during prototyping but must be called out in the PR and release notes.
 - Do not claim a stable public API or production readiness.
-- The Python convention is separate from the existing CA-SL 1.6.0 YAML semantics. Do not silently modify, migrate, or claim compatibility with CA-SL 1.6.0.
+- The Python convention is separate from the existing CA-SL 1.6.0 YAML semantics. Dynamic Python paths do not carry the static DAG guarantees of CA-SL 1.6.0.
 - Any future integration into `ca-agent-next` is a separately tracked step after the prototype has evidence of a coherent design and working vertical slice.
 
 ## 10. Definition of done
