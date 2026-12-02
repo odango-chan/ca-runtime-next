@@ -23,3 +23,4 @@ Target shape once those dependencies exist:
 The import names above are placeholders, not published package paths.
 The event type, request type and canonical Capability imports are unresolved.
 The original JSON Schema is preserved under ../schemas/modify-request.schema.yaml.
+"""
