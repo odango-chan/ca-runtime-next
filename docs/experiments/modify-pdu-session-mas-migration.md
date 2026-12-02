@@ -154,11 +154,14 @@ qos_delta_applied to target_state_verified.
 
 ### G4 — Outcome mapping
 
-The legacy route maps DENIED to FAILED and OUTCOME_UNKNOWN to SAFE_STOPPED.
-The merged Runtime design maps a known denial to SAFE_STOPPED and an uncertain
-effect to UNRESOLVED. The migration must follow the Runtime's central outcome
-rules rather than encode legacy terminal strings in Python. Record this as an
-intentional semantic change.
+The legacy routes map operation DENIED to FAILED and OUTCOME_UNKNOWN
+to SAFE_STOPPED; the legacy Postcondition routes map both FAIL and UNKNOWN to
+SAFE_STOPPED. The merged Runtime design instead maps a known denial to
+SAFE_STOPPED, a Check Verdict.FAIL to FAILED, a Check Verdict.UNKNOWN or
+exception to UNRESOLVED, and an outstanding uncertain effect to UNRESOLVED.
+The migration must follow the Runtime's central Outcome rules rather than
+encode legacy terminal strings in Python. This is an intentional semantic
+change and must be reviewed against the business meaning of each source route.
 
 ### G5 — Mutation Receipt boundary
 
