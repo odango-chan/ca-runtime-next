@@ -20,7 +20,7 @@
 1. **当前状态。** 保留 `ctx.postcondition(check, observation=observed)`。Host 继续验证最新 Observation 在最近一次 Operation 后采样，Runtime 按 Observation epoch 拒绝陈旧的状态证明。
 2. **调用历史。** 增加 `ctx.postcondition(check, evidence={...}, goal=True)`。映射键是 Check 参数名，值是当前 Run 的调用结果和所需 Owner 保证名。Runtime 根据内部记录解析参数，向纯 `@check` 函数提供已验证输出。调用结果保持来源、Owner、Capability、调用 ID、Invocation、主体、PSI、generation 及提交证明的绑定，并以不可变快照保存。Host 校验每项声明的具体 Evidence Guarantee 和适用时限。手工构造或修改的结果、跨 Run、跨 scope、错误或过期的保证统一在回调 Check 前判为 `UNKNOWN`；可求值但不满足业务断言返回 `FAIL`。
 3. 两个入口互斥。需要证明“现在是什么”的 Check 用当前状态入口。调用历史入口的派生结论只覆盖已验证的调用、其结果和范围。普通 Python 可以用先前输出构造后续参数，最终证明使用 Runtime 留存的结果标识和快照。
-4. 分步 Check 使用 `goal=False`，它的失败或未知都会阻止后续调用。最终 Goal 重新按源顺序对每个所需保证和断言求值。最后一次 Operation 或后续成功 Observation 会使已有 Goal 判定失效，需重新执行该 Goal 的全部 Check。成功要求最终一轮的每项 Goal Check 均通过，且无失败、拒绝、未知阶段或未决 Mutation。在同一终态校验轮中可以选取多次历史调用结果。任何一次历史调用所证明的事实范围保持不变。
+4. SkillContract 增加 `goal_checks: tuple[Check, ...]`，列出终态必需的 `@check`，绑定时校验非空及无重复。分步 Check 使用 `goal=False`，它的失败或未知都会阻止后续调用，且其 PASS 不会充当终态记录。最终 Goal 重新按源顺序对每个所需保证和断言求值；`ctx.succeed()` 校验声明的每项 Check 都已在当前校验轮记录为 PASS。最后一次 Operation 或后续成功 Observation 会使已有 Goal 判定失效，需重新执行该 Goal 的全部 Check。成功要求最终一轮的每项 Goal Check 均通过，且无失败、拒绝、未知阶段或未决 Mutation。在同一终态校验轮中可以选取多次历史调用结果。任何一次历史调用所证明的事实范围保持不变。
 
 ### Receipt 与动作上限
 
@@ -36,12 +36,11 @@ Host 对 Create N2 Setup 和 Release N1/N2 建立有界等待，绑定到原 Inv
 
 ## Python 调用形态
 
-下面使用三个提案中的 API 名称表达 Modify 的两个阶段。它们仍是设计示例。分步校验需要成功才会提交后续调用，最终校验重用两个原始调用结果。
+下面用提案 API 表达 Modify 的两个阶段。此片段从 `parse_n1` 返回成功的 `CallResult` 后开始；示例中的 `apply_qos_delta` 返回由 `ctx.operation()` 签发的 `CallResult`。Contract 的 `goal_checks` 声明 `n1_modify_parsed` 和 `qos_delta_applied`。分步校验成功后才提交后续调用，最终校验重用两个原始调用结果。
 
 ~~~python
-parsed_input = {
-    "parsed": (parsed, "mas::ssm.n1-modify-parsed"),
-}
+parsed_evidence = (parsed, "mas::ssm.n1-modify-parsed")
+parsed_input = {"result": parsed_evidence}
 if ctx.postcondition(n1_modify_parsed, evidence=parsed_input, goal=False) is not Verdict.PASS:
     return ctx.stop()
 
@@ -54,7 +53,7 @@ if ctx.postcondition(n1_modify_parsed, evidence=parsed_input) is not Verdict.PAS
     return ctx.stop()
 
 goal_input = {
-    **parsed_input,
+    "parsed": parsed_evidence,
     "applied": (applied, "mas::upn.qos-delta-applied"),
 }
 if ctx.postcondition(qos_delta_applied, evidence=goal_input) is not Verdict.PASS:
@@ -119,13 +118,13 @@ Goal 为 `pdu_session.release_owner_transaction_completed`。入场 Precondition
 
 [Procedure](https://github.com/odango-chan/ca-skills/blob/521bc6c2e074d5a6d0cef3a749b71145a6d674d7/examples/skills/release-pdu-session-mas/assurance/procedure.yaml) · [Predicates](https://github.com/odango-chan/ca-skills/blob/521bc6c2e074d5a6d0cef3a749b71145a6d674d7/examples/skills/release-pdu-session-mas/assurance/predicates.yaml) · [Contract](https://github.com/odango-chan/ca-skills/blob/521bc6c2e074d5a6d0cef3a749b71145a6d674d7/examples/skills/release-pdu-session-mas/assurance/contract.yaml)
 
-Modify 的 `qos_delta_applied` Check 同时要求该行列出的两个 Evidence Guarantee。逐字段比较 QFI、5QI、GBR UL/DL 和 MBR UL/DL 的原始字符串；`APPLIED` 要求 `n1n2_dispatched == "1"`，`ALREADY` 要求该字段缺席。这个 Goal 只覆盖已应用并下发，或 Owner 证明已达到同一目标的事实。
+Modify 的 `qos_delta_applied` Check 消费 `apply-qos-delta` 和 `parse-n1` 两个调用结果，同时要求该行列出的两个 Evidence Guarantee。逐字段比较 QFI、5QI、GBR UL/DL 和 MBR UL/DL 的原始字符串；`APPLIED` 要求 `n1n2_dispatched == "1"`，`ALREADY` 要求该字段缺席。这个 Goal 只覆盖已应用并下发，或 Owner 证明已达到同一目标的事实。
 
 Release 严格保留两项确认后的 PA → UPN → SE → SC 清理顺序。最终谓词接受 Owner 事务推进到 `RELEASING`，与独立查询得到资源已消失是不同的业务断言。
 
 ## 验证与后续实现
 
-- 静态核对固定源的 23 个 Owner 调用、23 项终态谓词、Guarantee，以及调用间输出依赖。每条链的逐步 Check 与最终 Gate 均可通过所提参数绑定表达。
+- 检查 Modify 片段可由 Python `ast.parse` 解析。静态核对固定源的 23 个 Owner 调用、23 项终态谓词、Guarantee，以及调用间输出依赖。每条链的逐步 Check 与最终 Gate 均可通过所提参数绑定表达。
 - Runtime 实现测试覆盖缺失或错误保证、伪造结果、跨 Run/主体/会话 generation、状态 Observation 过期、分步失败后禁止调用、终态复核和受信任 SUPI。
 - MAS 对接测试覆盖 APPLIED、ALREADY、部分提交及无 Receipt、原调用 Reconcile、相同动作防重、动作上限，以及 Release 的 N1/N2 乱序和重复确认。Create 应覆盖 N2 Setup 是否续接到原 Run。
 - 本 ADR 当前提供静态设计核对。Python Skill 执行、CI 与三条链的 Python E2E 均待实现和验证。
