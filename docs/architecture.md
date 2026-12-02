@@ -9,7 +9,7 @@ This document records the intended first prototype architecture. It is not evide
 ## 1. Design goals
 
 - Use ordinary Python for Skill selection and Procedure authoring.
-- Keep the authoring surface small: `when()`, a declarative Skill contract, `@procedure`, and `@node`.
+- Keep the authoring surface small: `when()`, a declarative Skill contract, and the three core decorators `@procedure`, `@node`, and `@check`.
 - Use Python function calls and normal control flow as the executed path; do not require authors to maintain a separate graph description.
 - Keep Runtime core small and local-first.
 - Enforce the stage, authorization and outcome rules on the path actually executed.
@@ -27,7 +27,7 @@ my-skill/
     └── procedure.py
 ~~~
 
-`SKILL.md` and explicitly referenced resources are the general Agent entry points. The three Python entry modules are consumed by CA tooling. Optional `tools/` and `lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` has no standard role or loader convention.
+`SKILL.md` and explicitly referenced resources are the general Agent entry points. The three Python entry modules are consumed by CA tooling. `@check` is a core Runtime decorator, but check functions are not a separate entry module: define them in `procedure.py` or import them from an optional helper module. Optional `tools/` and `lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` is optional and has no special loader convention.
 
 ### 2.1 Selection and input validation
 
@@ -61,17 +61,19 @@ The example package names illustrate intended imports. A canonical Capability is
 
 ### 2.3 Procedure, Nodes and exceptions
 
-The Procedure module must register exactly one module-level `@procedure` entry `(ctx: ExecutionContext) -> ExecutionOutcome`. Missing or multiple entries and duplicate Node registrations fail binding. Only module-level functions in the Procedure module may register as `@node`. Ordinary helper functions remain available for pure computation. Node calls can repeat in bounded loops or call another registered Node. Recursive activation of a Node already on the call stack is rejected.
+The Procedure module must register exactly one module-level `@procedure` entry `(ctx: ExecutionContext) -> ExecutionOutcome`. Missing or multiple entries and duplicate Node registrations fail binding. Only module-level functions in the Procedure module may register as `@node`. A function decorated with `@check` is a Check callable, not a Node or Procedure entry; it accepts explicit facts and returns a `Verdict`. Check functions may be defined in `procedure.py` or imported from an optional helper module. Ordinary helper functions remain available for pure computation. Node calls can repeat in bounded loops or call another registered Node. Recursive activation of a Node already on the call stack is rejected.
 
 A `nodeId` is the tuple of Skill ID, Procedure qualified name and Node qualified name. At Node entry the Runtime allocates a strictly increasing, Invocation-wide index starting at 1. The record key is `(invocationId, nodeId, index)`; each record includes the parent index (if any), entry and exit status, and Skill/code version. Separate runs have separate Invocation IDs. Renaming changes the logical identity.
 
 A Node returns ordinary data to its caller, including a context-minted Outcome if the caller will propagate it. Only the Procedure returns a terminal Outcome minted by its current context. An invalid Procedure return or uncaught exception terminates the Run and closes active Node records. Use `FAILED` for a known local error when no uncertain effect or required unknown check exists. Preserve `UNRESOLVED` for an unknown required check or Mutation, including a lost response after possible submission. A known committed Mutation retains its commit state and Receipt even if later Python code fails. Host dispatch errors must be classified by the Host as definitely unsent or potentially submitted. Catching a Python exception does not clear a Runtime-recorded blocking result.
 
+`@check` marks a callable for use by the Check stage APIs; it does not execute the function or create a separate registration file. The Runtime evaluates a decorated function only when it is passed to `ctx.precondition()` or `ctx.postcondition()`; there is no `checks.py` directory scan or discovery convention. The decorator does not prove that the function is pure. Purity remains an authoring constraint on trusted code and is checked by review and focused tests. The Runtime rejects Boolean or other non-`Verdict` returns as an invalid Check result, and records a raised exception as `UNKNOWN` with a diagnostic.
+
 The [README example](../README.md#procedure-example) illustrates these target interfaces.
 
 ## 3. Runtime components and Host port
 
-The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership, orchestrates stages and records the actual path. Host validates Invocation and bindings, owns authorization, Evidence and Receipt verification, coordinates reconciliation, and owns the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Transport, SBI, Codec and Ingress remain separate adapters.
+The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership, orchestrates stages, validates `@check` results, and records the actual path. Host validates Invocation and bindings, owns authorization, Evidence and Receipt verification, coordinates reconciliation, and owns the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Transport, SBI, Codec and Ingress remain separate adapters.
 
 ~~~python
 class HostPort(Protocol):
@@ -89,12 +91,12 @@ class HostPort(Protocol):
 
 | Context method | Return | Runtime behavior |
 |---|---|---|
-| `precondition(check, **facts)` | `Verdict` | Evaluate a pure readiness check. A required `FAIL` or `UNKNOWN` blocks Operation. |
+| `precondition(check: Check, **facts)` | `Verdict` | Evaluate a pure `@check` readiness function. A required `FAIL` or `UNKNOWN` blocks Operation. |
 | `operation(capability, **args)` | `CallResult` | Invoke a declared Capability through HostPort, and record the call outcome and any Receipt. |
 | `observe(capability, **args)` | `CallResult` | Invoke a declared read-only Capability through HostPort. Obtain facts and verified Evidence for checks. |
-| `postcondition(check, *, observation)` | `Verdict` | Evaluate a pure goal check against authoritative facts held by the context. |
+| `postcondition(check: Check, *, observation)` | `Verdict` | Evaluate a pure `@check` goal function against authoritative facts held by the context. |
 
-The check is a pure callable returning `PASS`, `FAIL` or `UNKNOWN`. Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. Runtime accepts only an OK Observation result issued by the current context after the last Operation (or in the current read-only flow). It supplies the result's verified output as the sole argument to the Postcondition callable. Missing, stale or unverified required facts yield `UNKNOWN` before evaluation. A raised check exception or invalid return is recorded as an unknown check with a diagnostic.
+A Check is a function decorated with `@check`; it is a pure callable over explicit facts and returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). `@check` identifies the callable's role but cannot prove purity or sandbox Python code. Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. Runtime accepts only an OK Observation result issued by the current context after the last Operation (or in the current read-only flow). It supplies the result's verified output as the sole argument to the Postcondition callable. Missing, stale or unverified required facts yield `UNKNOWN` before evaluation. A raised check exception or invalid return is recorded as an unknown check with a diagnostic.
 
 Nodes may use only the stages they need. To return `SUCCEEDED`, the Procedure must evaluate a goal Postcondition after its last Operation (or after obtaining the goal facts in a read-only flow). The aggregate for the current execution must contain at least one goal check; all goal checks recorded in that interval must be `PASS`. Each Operation invalidates earlier success evidence for this gate, so an earlier Node invocation cannot supply a stale PASS. `ctx.succeed()` and Procedure termination both enforce the gate. A blocked, failed or uncertain required stage precludes success. Operation success, `COMMITTED` or a Node return value alone cannot satisfy the gate.
 

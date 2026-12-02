@@ -66,7 +66,7 @@ An in-memory Owner/Provider may be used only in tests, including a test of the e
 The following CA semantics are mandatory even in the smallest Demo:
 
 - Keep **Precondition**, **Operation**, **Observation**, and **Postcondition** distinct.
-- Check verdicts include `PASS`, `FAIL`, and `UNKNOWN`; execution Outcomes are a separate type/concept.
+- `@check` is a core authoring decorator for pure check functions. Precondition and Postcondition evaluate these functions, which return `PASS`, `FAIL`, or `UNKNOWN` (never `bool`); execution Outcomes are a separate type/concept. Check functions may be colocated in `procedure.py` or imported from an optional helper module; `checks.py` is not mandatory.
 - Preserve uncertainty. Unknown facts or uncertain execution results do not become success by default.
 - Evidence retains provenance and is verified at the appropriate Host/Owner boundary.
 - Mutating Operations must produce or reference a Receipt.

@@ -28,7 +28,7 @@ my-skill/
     └── procedure.py
 ~~~
 
-General Agents use `SKILL.md` and its explicitly referenced resources. The three Python entries are loaded by CA tooling. Create `tools/` or `lib/` only when needed. `checks.py` has no standard role.
+General Agents use `SKILL.md` and its explicitly referenced resources. The three Python entry modules are loaded by CA tooling. `@procedure`, `@node`, and `@check` are the three core authoring decorators; `@check` is used inside Procedure code and is not a separate entry module. Check functions may live in `procedure.py` or be imported from an optional helper module. The Runtime evaluates them only when passed to `ctx.precondition()` or `ctx.postcondition()`; it does not scan a `checks.py` file or directory. Create `tools/` or `lib/` only when needed. `checks.py` is not required and has no special loader convention.
 
 ### Selection example
 
@@ -43,14 +43,16 @@ The Host validates the request before projecting it to `SelectionEvent`. The [se
 
 ~~~python
 # scripts/procedure.py
-from ca_runtime import Verdict, node, procedure
+from ca_runtime import Verdict, check, node, procedure
 from demo_owner.capabilities import PREPARE_TRANSFER, READ_TRANSFER
 
 
+@check
 def ready(file_id):
     return Verdict.PASS if file_id else Verdict.FAIL
 
 
+@check
 def transfer_is_prepared(state):
     return Verdict.PASS if state.prepared else Verdict.FAIL
 
@@ -76,12 +78,12 @@ def main(ctx):
     return prepare_transfer(ctx)
 ~~~
 
-This target example assumes `READ_TRANSFER` supplies Host-verified facts about the transfer. After an OK Operation, a Postcondition `FAIL` yields `FAILED` and `UNKNOWN` yields `UNRESOLVED`. See the [stage API and success gate](docs/architecture.md#4-four-execution-stages).
+`@check` marks a pure check callable; it must return `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN`, never a Boolean. `ctx.precondition()` and `ctx.postcondition()` accept these decorated functions. The decorator identifies the callable's role but does not prove purity or create a sandbox. This target example assumes `READ_TRANSFER` supplies Host-verified facts about the transfer. After an OK Operation, a Postcondition `FAIL` yields `FAILED` and `UNKNOWN` yields `UNRESOLVED`. See the [stage API and success gate](docs/architecture.md#4-four-execution-stages).
 
 ## Runtime boundaries
 
 - **Resolver:** discovers candidate Skills and evaluates `when()`.
-- **Execution Runtime:** invokes `@procedure` and `@node`, records node lifecycle, and exposes the four execution stages.
+- **Execution Runtime:** invokes `@procedure`, records `@node` lifecycle, evaluates `@check` functions through the stage APIs, and exposes the four execution stages.
 - **Host:** owns Invocation handling, validated input projections, authorization, Evidence/Receipt boundaries, reconciliation coordination, and response obligations.
 - **Capability / Provider:** exposes stable Capability identities and implements their Callable behavior.
 - **Transport:** provides protocol transport such as HTTP/2.
@@ -99,7 +101,7 @@ The prototype enforces these execution rules:
 - **Operation** invokes a declared Capability through the Host.
 - **Observation** obtains actual state or execution facts; it is not merely another predicate.
 - **Postcondition** evaluates whether the intended result has been achieved.
-- Check verdicts distinguish `PASS`, `FAIL`, and `UNKNOWN`. Execution Outcomes are a separate concept.
+- `@check` declares a deterministic check callable. Precondition and Postcondition evaluate it and return `PASS`, `FAIL`, or `UNKNOWN`; Observation obtains facts and is not itself a Check. Execution Outcomes are a separate concept.
 - `UNKNOWN` must never be silently converted to `PASS` or ordinary `FAILED`.
 - Evidence must retain provenance and be verified at the appropriate Host/Owner boundary; procedure code cannot self-certify evidence.
 - Mutations produce or reference a Receipt. An `OUTCOME_UNKNOWN` mutation must be reconciled before any retry.
@@ -160,7 +162,7 @@ The Python prototype is a separate authoring and selection convention. It evalua
 | Governance baseline | In progress |
 | Python Skill authoring convention | Design baseline |
 | Resolver and `when()` | Not implemented |
-| `@procedure` / `@node` Runtime | Not implemented |
+| `@procedure` / `@node` / `@check` Runtime | Not implemented |
 | Host / Evidence / Receipt integration | Not implemented |
 | HTTP/2 / SBI / NAS / NGAP adapters | Not implemented |
 | CLI | Not implemented |

@@ -19,8 +19,8 @@ Adopt a Python-native authoring convention:
 - General Agents read `SKILL.md` and explicit resources. The following three Python modules are CA entry points.
 - `scripts/when.py` exports a plain `when(event: SelectionEvent) -> bool` function over a Host-validated type and typed input.
 - `scripts/contract.py` declares the event type, shared request schema and canonical Owner/Provider Capability object references.
-- `scripts/procedure.py` defines the executable Procedure with `@procedure` and independently recorded Nodes with `@node`.
-- Add `scripts/tools/` and `scripts/lib/` only as needed. `checks.py` has no standard role.
+- `scripts/procedure.py` defines the executable Procedure with `@procedure`, independently recorded Nodes with `@node`, and deterministic check functions with the core `@check` decorator.
+- Add `scripts/tools/` and `scripts/lib/` only as needed. Check functions may be colocated in `procedure.py` or imported from optional helpers; `checks.py` is not mandatory and has no special loader role.
 - Node identity defaults to the Skill/Procedure/function qualified name; an Invocation-wide index distinguishes repeat and nested calls.
 - Normal Python calls and control flow define the executed path. The Runtime records the path actually taken.
 
@@ -32,7 +32,7 @@ The Runtime is a small set of cooperating responsibilities:
 - Procedure uses ExecutionContext, which calls HostPort before any Provider/Owner operation.
 - Transport, SBI, Codec, and Ingress implementations remain separate extension boundaries.
 
-Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. Business success requires a goal Postcondition aggregate of PASS. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits an explicitly authorized retry only after verified NOT_COMMITTED.
+Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. `@check` is a core decorator for pure functions returning the explicit `Verdict` enum; it is not a Boolean predicate shortcut. Business success requires a goal Postcondition aggregate of PASS. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits an explicitly authorized retry only after verified NOT_COMMITTED.
 
 ## Consequences
 
