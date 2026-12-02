@@ -22,13 +22,27 @@ This repository is intentionally independent during prototyping. Once the design
 ~~~text
 my-skill/
 ├── SKILL.md
-└── scripts/
-    ├── when.py
-    ├── contract.py
-    └── procedure.py
+├── scripts/
+│   ├── when.py
+│   ├── contract.py
+│   ├── procedure.py
+│   ├── tools/       # optional Skill-local tools
+│   └── lib/         # optional Skill-local helpers
+├── tests/           # optional; expected for executable Skills
+│   ├── conftest.py
+│   ├── test_transfer.py
+│   └── fixtures/
+├── evals/           # optional LLM/behavioral evaluations
+│   └── ...
+├── references/
+└── assets/
 ~~~
 
 General Agents use `SKILL.md` and its explicitly referenced resources. CA uses the `name` field in `SKILL.md` frontmatter as the Skill ID; it must be present and unique among installed Skills. The three Python entry modules are loaded by CA tooling. `@procedure`, `@node`, and `@check` are the three core authoring decorators; `@check` is used inside Procedure code and is not a separate entry module. Check functions may live in `procedure.py` or be imported from an optional helper module. The Runtime evaluates them only when passed to `ctx.precondition()` or `ctx.postcondition()`; it does not scan a `checks.py` file or directory. Create `scripts/tools/` or `scripts/lib/` only when needed. `checks.py` is not required and has no special loader convention.
+
+An executable Skill should keep its deterministic tests in its own optional `tests/` directory. Write them as ordinary pytest functions using normal fixtures and parametrization; an optional `@pytest.mark.case_id("FT-001")` marker can retain an existing Case ID. This is a project convention, not a new Skill entry point or Case DSL. Test-only data belongs under `tests/fixtures/`. An optional `evals/` directory is for LLM/behavioral evaluation cases, not deterministic Runtime tests; it is not required for a Skill. Neither directory is loaded, scanned, or imported by Runtime. Run tests externally with pytest; pytest is a development/test dependency, never a Runtime dependency. Runtime's own unit and integration tests stay in the Runtime repository's top-level `tests/`.
+
+Keep `tests/` and `evals/` in the Skill source repository/source package so contributors can reproduce its checks. A production Runtime bundle may omit these development-only directories without changing the Skill's runtime contract. Test code may read its fixtures; Procedure code remains subject to the Runtime trust and Host/Capability boundaries.
 
 ### Selection example
 
@@ -129,7 +143,7 @@ In scope for the first useful vertical slice:
 - minimal Evidence and Mutation Receipt/Reconcile boundaries;
 - a small CLI;
 - basic structured execution records;
-- focused automated tests and one reproducible end-to-end example. An in-memory Owner is a test fixture only.
+- focused automated tests and one reproducible end-to-end example. Runtime tests live in the Runtime repository's top-level `tests/`; executable Skills keep their own tests beside the Skill. An in-memory Owner is a test fixture only. pytest is used by development/test workflows, not imported by Runtime.
 
 Explicitly out of scope unless a concrete demo requirement proves otherwise:
 

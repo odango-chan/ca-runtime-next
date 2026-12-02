@@ -43,7 +43,7 @@ Every substantive PR must state:
 4. **Tests and evidence:** exact commands and actual results; include reproducible evidence for semantic behavior.
 5. **Known limitations:** unresolved cases, unsupported paths, and any assumptions.
 
-Reviewers must be able to trace changed behavior to tests or other concrete evidence. A green CI result does not prove semantics that the tests do not exercise.
+Reviewers must be able to trace changed behavior to tests or other concrete evidence. A green CI result does not prove semantics that the tests do not exercise. Deterministic tests for an executable Skill belong in that Skill's `tests/`; Runtime implementation tests belong in the Runtime repository's top-level `tests/`. Use ordinary pytest tests, fixtures and parametrization; do not introduce a custom Case DSL. An optional `case_id` marker may preserve a Case identifier. Optional Skill `evals/` content is for LLM/behavioral evaluation, not a substitute for deterministic tests.
 
 ## 5. Implementation integrity — hard requirements
 
@@ -60,6 +60,8 @@ The following are not acceptable:
 - claiming a Provider, protocol adapter, CLI command, or end-to-end flow is implemented without a runnable test or reproducible evidence.
 
 An in-memory Owner/Provider may be used only in tests, including a test of the end-to-end Runtime path. Such evidence covers the Runtime path and fixture behavior only. Real Provider integration requires its own evidence.
+
+Keep evidence scope explicit: a Mock Owner test exercises the Runtime against a fixture and does not prove real Owner integration; a real Owner/Provider integration test proves only that integration; an end-to-end test proves only the ingress-to-response path actually exercised. A pytest PASS is a test-runner result, not a CA Run Outcome and not an evidence-tier upgrade. Tests that claim business success must assert the Runtime's actual Outcome and required Postcondition evidence. Runtime must not load or scan Skill `tests/` or `evals/`; pytest remains a development/test dependency, not a Runtime dependency. Skill source packages retain these development assets, while a production Runtime bundle may omit them.
 
 ## 6. Semantic invariants
 
@@ -97,7 +99,7 @@ Explicit non-goals for the initial prototype:
 - LangGraph as a required dependency;
 - YAML Procedure support or compatibility/migration machinery.
 
-Keep the initial implementation to local execution, a small CLI, basic structured execution records, focused tests, and a real vertical example.
+Keep the initial implementation to local execution, a small CLI, basic structured execution records, focused tests, and a real vertical example. Use pytest directly for the first Demo; do not build a custom Case runner, test DSL, evaluation platform or test-discovery subsystem. Keep Skill tests with their Skill and Runtime tests at the Runtime repository root.
 
 ## 8. Trust boundary
 

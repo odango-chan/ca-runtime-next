@@ -21,6 +21,9 @@ Adopt a Python-native authoring convention:
 - `scripts/contract.py` declares the event type, shared request schema and canonical Owner/Provider Capability object references.
 - `scripts/procedure.py` defines the executable Procedure with `@procedure`, independently recorded Nodes with `@node`, and deterministic check functions with the core `@check` decorator.
 - Add `scripts/tools/` and `scripts/lib/` only as needed. Check functions may be colocated in `procedure.py` or imported from optional helpers; `checks.py` is not mandatory and has no special loader role.
+- An executable Skill should keep deterministic pytest tests in its own optional `tests/` directory, using ordinary test functions, fixtures and parametrization. An optional `case_id` marker preserves Case identity without introducing a Case DSL. Optional `evals/` is reserved for LLM/behavioral evaluations, not deterministic Runtime tests.
+- Skill-local `tests/` and `evals/` are development assets, not Runtime entry points; Runtime never loads or scans them. Pytest is a development/test dependency, never a Runtime dependency. Runtime's own unit/integration tests remain in the Runtime repository's top-level `tests/`.
+- Keep tests/evals in Skill source packages for reproducibility; a production Runtime bundle may omit them as development-only assets.
 - Node identity defaults to the Skill/Procedure/function qualified name; an Invocation-wide index distinguishes repeat and nested calls.
 - Normal Python calls and control flow define the executed path. The Runtime records the path actually taken.
 
@@ -91,4 +94,6 @@ Before describing this architecture as implemented, the repository must contain 
 - CLI JSON result shape, diagnostic/error codes and exit codes 0/1/2/3, including one success fixture and one pre-run error fixture;
 - `ca dispatch` selection through `when.py` and `ca run` direct Skill execution without loading `when.py`.
 
-Passing these tests validates only the covered behavior. It does not establish production readiness or sandboxing.
+Skill-level deterministic tests should live beside each executable Skill under `tests/`; Runtime implementation tests stay in the Runtime repository's top-level `tests/`. Use the real Runtime entry path for Skill acceptance tests. Record whether each test uses a Mock Owner, a real Owner/Provider, or a real end-to-end ingress path; do not infer a higher evidence tier from pytest PASS.
+
+Passing these tests validates only the covered behavior. A pytest PASS is not itself a CA Run `SUCCEEDED` Outcome, and it does not establish production readiness or sandboxing.

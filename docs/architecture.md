@@ -21,10 +21,20 @@ This document records the intended first prototype architecture. It is not evide
 ~~~text
 my-skill/
 ├── SKILL.md
-└── scripts/
-    ├── when.py
-    ├── contract.py
-    └── procedure.py
+├── scripts/
+│   ├── when.py
+│   ├── contract.py
+│   ├── procedure.py
+│   ├── tools/       # optional Skill-local tools
+│   └── lib/         # optional Skill-local helpers
+├── tests/           # optional; expected for executable Skills
+│   ├── conftest.py
+│   ├── test_transfer.py
+│   └── fixtures/
+├── evals/           # optional LLM/behavioral evaluations
+│   └── ...
+├── references/
+└── assets/
 ~~~
 
 `SKILL.md` and explicitly referenced resources are the general Agent entry points. The Skill ID is the `name` field in `SKILL.md` frontmatter; it must be present and unique among installed Skills. A missing or duplicate ID is `BINDING_ERROR`. `ca run` reads the same ID from the explicitly targeted Skill; IDs are never derived from directory names. The three Python entry modules are consumed by CA tooling. `@check` is a core authoring decorator, not a separate Runtime entry point; check functions are not a separate entry module: define them in `procedure.py` or import them from an optional helper module. Optional `scripts/tools/` and `scripts/lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` is optional and has no special loader convention.
@@ -70,6 +80,25 @@ A Node returns ordinary data to its caller, including a context-minted Outcome i
 `@check` is a lightweight marker on a callable; it does not execute the function or create a registration file. `ctx.precondition()` and `ctx.postcondition()` accept only callables marked with `@check`. Passing an unmarked callable, or one marked with `@node` or `@procedure`, is invalid Check use: the stage API records `INVALID_CHECK_CALLABLE`, terminates the Run as `FAILED`, and emits a diagnostic (exit 1). The three core decorators are mutually exclusive; a callable carrying more than one decorator marker fails binding with `BINDING_ERROR` before a Run starts. Calling a `@check` function directly is ordinary Python evaluation and does not record a Runtime Check Verdict. There is no registry or `checks.py` directory scan. The marker does not prove purity or sandbox Python; purity remains an authoring constraint on trusted code, checked by review and focused tests. When evaluated through either stage API, a Check that raises is recorded as `Verdict.UNKNOWN` with `CHECK_EXCEPTION` and makes the Run `UNRESOLVED` (exit 3). A Check that returns `bool`, `None`, or any other non-`Verdict` value is an invalid result (`INVALID_CHECK_RESULT`) and makes the Run `FAILED` with a diagnostic (exit 1). An explicit `Verdict.FAIL` makes the Run `FAILED` (exit 1); `Verdict.UNKNOWN` makes it `UNRESOLVED` (exit 3); only `Verdict.PASS` continues.
 
 The [README example](../README.md#procedure-example) illustrates these target interfaces.
+
+### 2.4 Skill-local tests and evaluations
+
+An executable Skill should keep its deterministic tests in its own optional `tests/` directory. Tests are ordinary pytest functions and may use fixtures, parametrization and an optional `@pytest.mark.case_id("FT-001")` marker to preserve a Case ID. A Case is a test function plus its assertions and evidence; CA does not define a Case DSL, Case compiler or separate Case runner. Test data belongs under `tests/fixtures/`.
+
+An optional `evals/` directory is reserved for LLM/behavioral evaluations such as instruction following, Skill selection and response quality. It is not the place for deterministic Runtime contract tests, and this prototype does not define a new eval schema or require an eval runner.
+
+These are development conventions, not additional Agent Skill entry points. Runtime must not discover, import, scan or execute `tests/` or `evals/`. Pytest is an external development/test dependency, never a Runtime dependency. Runtime implementation tests remain in the Runtime repository's top-level `tests/`; Skill-local tests validate that Skill through the public Runtime interface where they exercise Runtime behavior.
+
+Keep `tests/` and `evals/` in a Skill source repository/source package for reproducibility. A production Runtime bundle may exclude them as development-only assets; the Skill's `SKILL.md`, runtime scripts and explicitly referenced runtime resources remain the installed content. Excluding tests/evals must not rewrite the Skill source package.
+
+Test results must retain their actual evidence scope:
+
+- Pure helper/unit tests establish only the helper behavior they exercise.
+- A test using a Mock Owner but the real Runtime path establishes Runtime behavior against that fixture; it does not establish real Owner integration.
+- A real Owner/Provider integration test establishes only the integration it actually exercises.
+- An end-to-end test establishes the connected ingress-to-response path it actually executes.
+
+A pytest PASS means only that the test assertions passed in that test environment. It does not itself mean a CA Run returned `SUCCEEDED`, prove business success without checking the Run's Outcome/Postcondition, or promote Mock Owner evidence to real integration or end-to-end evidence.
 
 ## 3. Runtime components and Host port
 
