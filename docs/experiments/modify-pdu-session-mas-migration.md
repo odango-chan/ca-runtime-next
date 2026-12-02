@@ -102,19 +102,26 @@ Effect classification, not a cosmetic rename.
 ### G1 — trusted subject facts
 
 The source Precondition consumes context.supi, but SUPI is Host-authenticated
-subject scope, not a user request field. The merged Runtime design describes
-typed input plus Runtime-managed Invocation but does not define a public
+subject scope, not a user request field. The source Contract also declares
+contextSchema as ca-context::urn:connectionagent:ca:context:subject:v1. The
+merged Runtime design says the Demo has no separate context schema and describes
+typed input plus Runtime-managed Invocation, but does not define a public
 ExecutionContext accessor for Host-trusted subject facts. Do not add SUPI to
-the user request or read it from untrusted input.
+the user request or read it from untrusted input. The subject-context mapping
+must be decided explicitly.
 
 ### G2 — Contract request type and canonical Capability references
 
 The source Contract points at a JSON Schema file and names two MAS Capability
-IDs. The merged Runtime design requires request_schema: type | None and
-canonical immutable Capability objects exported by the installed
-Owner/Provider package. The pinned source does not provide a shared Python
-request type or published canonical Capability object imports. Do not
-handwrite a second request model or construct local Capability objects.
+IDs: mas.ssm.n1.modify.parse and mas.upn.up.qos.delta. The Procedure refers to
+the corresponding callable names SSM.PARSE_N1_MODIFY and
+UPN.MODIFY_QOS_DELTA; the E2E evidence separately records backend operation
+IDs and Owner operation names. These identity layers must not be collapsed.
+The merged Runtime design requires request_schema: type | None and canonical
+immutable Capability objects exported by the installed Owner/Provider package.
+The pinned source does not provide a shared Python request type or published
+canonical Capability object imports. Do not handwrite a second request model
+or construct local Capability objects.
 
 The proposed pdu_session.modify SelectionEvent type in when.py is an
 authoring hypothesis only. The source defines the three Host-created
