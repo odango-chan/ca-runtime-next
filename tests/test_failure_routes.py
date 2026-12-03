@@ -62,6 +62,17 @@ def read_with_failure_route(ctx):
 
 
 @procedure
+def mutate_with_unknown_safe_route(ctx):
+    result = ctx.operation(
+        MUTATE,
+        failure_routes={"OUTCOME_UNKNOWN": RunStatus.SAFE_STOPPED},
+    )
+    if result.status is not CallStatus.OK:
+        return ctx.stop()
+    return ctx.succeed()
+
+
+@procedure
 def mutate_with_not_committed_route(ctx):
     result = ctx.operation(
         MUTATE,
@@ -247,6 +258,23 @@ def test_dispatched_mutation_failure_without_commit_proof_is_unresolved():
         MutationRecord(CommitState.OUTCOME_UNKNOWN, None),
     )
     assert result.actions_used == 1
+
+
+def test_missing_mutation_proof_cannot_be_softened_by_unknown_route():
+    host = RouteHost(
+        HostResult(
+            CallStatus.FAILED,
+            reason="PROVIDER_FAILED",
+            dispatched=True,
+        )
+    )
+    result = execute(host, mutate_with_unknown_safe_route, capabilities=(MUTATE,))
+
+    assert result.outcome.status is RunStatus.UNRESOLVED
+    assert result.outcome.reason == "PROVIDER_FAILED"
+    assert result.outcome.mutations == (
+        MutationRecord(CommitState.OUTCOME_UNKNOWN, None),
+    )
 
 
 def test_pre_dispatch_mutation_failure_without_proof_is_known_failed():
