@@ -51,6 +51,7 @@ class Invocation:
     event_type: str
     request: object
     subject: Subject
+    # Positive Host budget; Runtime applies the Skill ceiling before dispatch.
     action_budget: int
 
 
@@ -122,6 +123,7 @@ class SkillContract:
     request_schema: type | None
     capabilities: tuple[Capability, ...]
     goal_checks: tuple[Check, ...]
+    # Optional positive Skill ceiling; Host budget remains authoritative.
     max_actions: int | None = None
 
 
