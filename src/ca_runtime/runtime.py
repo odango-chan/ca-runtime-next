@@ -307,9 +307,27 @@ class ExecutionContext:
         elif reply.prior_mutation is not None:
             status, reason = CallStatus.FAILED, "INVALID_PRIOR_MUTATION"
 
+        if reason in ("INVALID_HOST_STATUS", "INVALID_PRIOR_MUTATION"):
+            self._block(RunStatus.UNRESOLVED, reason)
+            return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
+
+        missing_mutation_proof = (
+            capability.mutation
+            and reply.mutation is None
+            and reply.prior_mutation is None
+            and status is not CallStatus.DENIED
+            and not (status is CallStatus.FAILED and reply.dispatched is False)
+        )
+        if missing_mutation_proof or reason == "MUTATION_PROOF_UNAVAILABLE":
+            self._block(
+                RunStatus.UNRESOLVED, reason or "MUTATION_PROOF_UNAVAILABLE"
+            )
+            return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
+
         if status is CallStatus.DENIED and (
             reply.dispatched is True
             or reply.mutation is not None
+            or reply.prior_mutation is not None
             or reply.evidence
         ):
             if capability.mutation and reply.mutation is None:
@@ -319,10 +337,15 @@ class ExecutionContext:
             self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
             return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
 
+        if reply.prior_mutation is not None and reply.dispatched is True:
+            self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
+            return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
+
         if reply.dispatched is False:
             if (
                 reply.mutation is not None
-                or status in (CallStatus.OK, CallStatus.OUTCOME_UNKNOWN)
+                or (status in (CallStatus.OK, CallStatus.OUTCOME_UNKNOWN)
+                    and reply.prior_mutation is None)
                 or reply.evidence
             ):
                 self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
