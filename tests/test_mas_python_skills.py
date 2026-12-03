@@ -192,7 +192,7 @@ def capabilities(specs):
     }
 
 
-def create_invocation():
+def create_invocation(invocation_id="create-invocation"):
     request = CREATE_CONTRACT.EstablishmentRequest(
         pduSessionId=1,
         pti=7,
@@ -204,7 +204,7 @@ def create_invocation():
         requestedSscMode=1,
     )
     return Invocation(
-        "create-invocation",
+        invocation_id,
         "test.nsmf.create",
         request,
         Subject(SUPI),
@@ -339,7 +339,7 @@ def test_create_callback_timeout_preserves_unknown_mutation_and_stops_later_node
     result = run_procedure(
         CREATE_PROCEDURE.main,
         host=host,
-        invocation=create_invocation(),
+        invocation=create_invocation("create-timeout-invocation"),
         contract=contract,
         installed_capabilities=tuple(bound.values()),
     )
