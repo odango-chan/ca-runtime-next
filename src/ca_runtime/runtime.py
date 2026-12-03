@@ -59,6 +59,11 @@ _CALL_FAILURE = {
     CallStatus.DENIED: RunStatus.SAFE_STOPPED,
     CallStatus.OUTCOME_UNKNOWN: RunStatus.UNRESOLVED,
 }
+_PRIOR_MUTATION_STATES = {
+    "DUPLICATE_MUTATION": (CallStatus.FAILED, CommitState.COMMITTED),
+    "MUTATION_PENDING": (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN),
+    "MUTATION_OUTCOME_UNKNOWN": (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN),
+}
 
 
 def _mark(function, kind):
@@ -97,6 +102,7 @@ class ExecutionContext:
         self._goal_passes: set[Check] = set()
         self._had_goal_pass = False
         self._mutations: list[MutationRecord] = []
+        self._prior_mutation: MutationRecord | None = None
         self._blocker: tuple[RunStatus, str] | None = None
         self._issued: list[tuple[ExecutionOutcome, int]] = []
         self._checks: list[CheckRecord] = []
@@ -177,7 +183,9 @@ class ExecutionContext:
         if not isinstance(status, CallStatus):
             status, reason = CallStatus.OUTCOME_UNKNOWN, "INVALID_HOST_STATUS"
         if capability.mutation:
-            status, reason = self._record_mutation(reply.mutation, capability, call_id, status, reason)
+            status, reason = self._record_host_mutation(reply, capability, call_id, status, reason)
+        elif reply.prior_mutation is not None:
+            status, reason = CallStatus.FAILED, "INVALID_PRIOR_MUTATION"
         if status is not CallStatus.OK:
             self._block(_CALL_FAILURE[status], reason or status.value)
             return CallResult(status, None)
@@ -190,18 +198,54 @@ class ExecutionContext:
             self._latest_observation = result
         return result
 
+    def _record_host_mutation(self, reply, capability, call_id, status, reason):
+        expected = _PRIOR_MUTATION_STATES.get(reason) if isinstance(reason, str) else None
+        prior = reply.prior_mutation
+        if prior is None and expected is None:
+            return self._record_mutation(reply.mutation, capability, call_id, status, reason)
+        if reply.mutation is None and self._valid_prior_mutation(prior, capability, call_id, status, expected):
+            self._prior_mutation = prior
+            return status, reason
+        # Preserve any verifiable current effect when a reply supplies both records.
+        self._record_mutation(reply.mutation, capability, call_id, CallStatus.OUTCOME_UNKNOWN, None)
+        return CallStatus.OUTCOME_UNKNOWN, "INVALID_PRIOR_MUTATION"
+
+    def _valid_prior_mutation(self, prior, capability, call_id, status, expected):
+        if (
+            not isinstance(prior, MutationRecord)
+            or not isinstance(prior.state, CommitState)
+            or expected != (status, prior.state)
+        ):
+            return False
+        receipt = prior.receipt
+        return (
+            self._receipt_matches_capability(receipt, capability)
+            and isinstance(receipt.invocation_id, str)
+            and bool(receipt.invocation_id)
+            and type(receipt.call_id) is int
+            and receipt.call_id > 0
+            and (receipt.invocation_id != self._invocation.id or receipt.call_id < call_id)
+        )
+
+    def _receipt_matches_capability(self, receipt, capability):
+        return (
+            isinstance(receipt, Receipt)
+            and isinstance(receipt.ref, str)
+            and bool(receipt.ref)
+            and receipt.owner_id == capability.owner_id
+            and receipt.capability_id == capability.capability_id
+        )
+
     def _record_mutation(self, mutation, capability, call_id, status, reason):
         if mutation is None and status in (CallStatus.DENIED, CallStatus.FAILED):
             # Host classified a denial or failure before submission.
             return status, reason
         receipt = mutation.receipt if isinstance(mutation, MutationRecord) else None
         if (
-            not isinstance(receipt, Receipt)
-            or not receipt.ref
+            not self._receipt_matches_capability(receipt, capability)
             or receipt.invocation_id != self._invocation.id
+            or type(receipt.call_id) is not int
             or receipt.call_id != call_id
-            or receipt.owner_id != capability.owner_id
-            or receipt.capability_id != capability.capability_id
             or not isinstance(mutation.state, CommitState)
         ):
             self._mutations.append(MutationRecord(CommitState.OUTCOME_UNKNOWN, None))
@@ -234,7 +278,7 @@ class ExecutionContext:
             record = self._calls.get(observation)
             if record is None or not record.observation or observation is not self._latest_observation:
                 return self._record("POSTCONDITION", predicate, Verdict.UNKNOWN, (), "OBSERVATION_UNAVAILABLE")
-            refs = tuple(self._verified_ref(record, item.guarantee) for item in record.evidence)
+            refs = tuple(self._verify_ref(record, item) for item in record.evidence)
             if not refs or any(ref is None for ref in refs):
                 return self._record("POSTCONDITION", predicate, Verdict.UNKNOWN, (), "EVIDENCE_UNAVAILABLE")
             verdict = self._evaluate("POSTCONDITION", predicate, (deepcopy(record.output),), {}, refs)
@@ -255,17 +299,22 @@ class ExecutionContext:
 
     def _verified_ref(self, record: _Call, guarantee: str) -> str | None:
         for ref in record.evidence:
-            if ref.guarantee != guarantee:
-                continue
-            try:
-                verified = self._host.verify_evidence(
-                    self._invocation, record.capability, record.id, ref,
-                )
-            except Exception:
-                return None
-            if verified is True:
-                return ref.ref
+            if isinstance(ref, EvidenceRef) and ref.guarantee == guarantee:
+                verified = self._verify_ref(record, ref)
+                if verified is not None:
+                    return verified
         return None
+
+    def _verify_ref(self, record: _Call, ref: EvidenceRef) -> str | None:
+        if not isinstance(ref, EvidenceRef) or not isinstance(ref.ref, str) or not ref.ref:
+            return None
+        try:
+            verified = self._host.verify_evidence(
+                self._invocation, record.capability, record.id, ref,
+            )
+        except Exception:
+            return None
+        return ref.ref if verified is True else None
 
     def _evaluate(self, stage, predicate, args, kwargs, refs=()):
         if self._closed or self._blocker:
@@ -293,7 +342,7 @@ class ExecutionContext:
         return verdict
 
     def _outcome(self, status, reason=None):
-        return ExecutionOutcome(status, reason, tuple(self._mutations))
+        return ExecutionOutcome(status, reason, tuple(self._mutations), self._prior_mutation)
 
     def _issue(self, status, reason=None):
         result = self._outcome(status, reason)

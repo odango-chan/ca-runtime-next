@@ -76,13 +76,18 @@ class EvidenceRef:
 
 @dataclass(frozen=True)
 class HostResult:
-    """Host-validated response. An OK read attests its output for this call."""
+    """Host-validated response. An OK read attests its output for this call.
+
+    A deduplication hit uses prior_mutation with the verified original Receipt
+    and leaves mutation unset because this call was not submitted.
+    """
 
     status: CallStatus
     output: object = None
     evidence: tuple[EvidenceRef, ...] = ()
     mutation: MutationRecord | None = None
     reason: str | None = None
+    prior_mutation: MutationRecord | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -100,6 +105,7 @@ class ExecutionOutcome:
     status: RunStatus
     reason: str | None
     mutations: tuple[MutationRecord, ...]
+    prior_mutation: MutationRecord | None = None
 
 
 Check = Callable[..., Verdict]

@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, replace
 
+import pytest
+
 from ca_runtime import (
     CallResult, CallStatus, Capability, CommitState, EvidenceRef, HostResult,
     Invocation, MutationRecord, Receipt, RunStatus, SkillContract, Subject,
@@ -320,3 +322,117 @@ def test_succeed_rejects_incomplete_goal_before_returning_outcome():
     assert report.outcome.status is RunStatus.FAILED
     assert report.outcome.reason == "INCOMPLETE_GOAL_CHECKS"
     assert host.calls == []
+
+
+@pytest.mark.parametrize("second_valid", [True, False])
+def test_current_state_verifies_each_ref_with_a_shared_guarantee(second_valid):
+    class SharedGuaranteeHost(TestHost):
+        def __init__(self):
+            super().__init__()
+            self.checked_refs = []
+
+        def invoke(self, invocation, capability, call_id, arguments):
+            reply = super().invoke(invocation, capability, call_id, arguments)
+            first = reply.evidence[0]
+            second = EvidenceRef("other-ref", first.guarantee)
+            return replace(reply, evidence=(first, second))
+
+        def verify_evidence(self, invocation, capability, call_id, evidence):
+            self.checked_refs.append(evidence.ref)
+            return second_valid if evidence.ref == "other-ref" else super().verify_evidence(
+                invocation, capability, call_id, evidence,
+            )
+
+    @procedure
+    def read_state(ctx):
+        observed = decode(ctx)
+        ctx.postcondition(n1_parsed, observation=observed)
+        return ctx.succeed()
+
+    host = SharedGuaranteeHost()
+    report = run(host, read_state, contract=replace(CONTRACT, goal_checks=(n1_parsed,)))
+    refs = (f"run-1/1/{PARSED}", "other-ref")
+    assert tuple(host.checked_refs) == refs
+    if second_valid:
+        assert report.outcome.status is RunStatus.SUCCEEDED
+        assert report.checks[-1].evidence == refs
+    else:
+        assert report.outcome.status is RunStatus.UNRESOLVED
+        assert report.outcome.reason == "EVIDENCE_UNAVAILABLE"
+        assert report.checks[-1].verdict is Verdict.UNKNOWN
+
+
+class GuardHost(TestHost):
+    def __init__(self, status, state, reason, **receipt_overrides):
+        super().__init__()
+        self.status = status
+        self.reason = reason
+        receipt = Receipt("original-receipt", "original-run", 7, APPLY.owner_id, APPLY.capability_id)
+        self.prior = MutationRecord(state, replace(receipt, **receipt_overrides))
+
+    def invoke(self, invocation, capability, call_id, arguments):
+        if capability is APPLY:
+            self.calls.append((capability, arguments))
+            return HostResult(self.status, reason=self.reason, prior_mutation=self.prior)
+        return super().invoke(invocation, capability, call_id, arguments)
+
+
+@pytest.mark.parametrize("status,state,reason,terminal", [
+    (CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION", RunStatus.FAILED),
+    (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN, "MUTATION_PENDING", RunStatus.UNRESOLVED),
+    (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN, "MUTATION_OUTCOME_UNKNOWN", RunStatus.UNRESOLVED),
+])
+def test_guard_hit_keeps_original_receipt_without_recording_a_new_submission(status, state, reason, terminal):
+    host = GuardHost(status, state, reason)
+    report = run(host)
+    assert report.outcome.status is terminal
+    assert report.outcome.reason == reason
+    assert report.outcome.mutations == ()
+    assert report.outcome.prior_mutation == host.prior
+
+
+@pytest.mark.parametrize("overrides", [
+    {"owner_id": "wrong-owner"},
+    {"capability_id": "wrong-capability"},
+    {"invocation_id": "run-1", "call_id": 2},
+])
+def test_guard_hit_rejects_unbound_original_receipt(overrides):
+    host = GuardHost(CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION", **overrides)
+    report = run(host)
+    assert report.outcome.status is RunStatus.UNRESOLVED
+    assert report.outcome.reason == "INVALID_PRIOR_MUTATION"
+    assert report.outcome.prior_mutation is None
+
+
+def test_uncertain_call_cannot_use_original_receipt_as_current_commit_proof():
+    class OldReceiptHost(GuardHost):
+        def invoke(self, invocation, capability, call_id, arguments):
+            result = super().invoke(invocation, capability, call_id, arguments)
+            if capability is APPLY:
+                return HostResult(CallStatus.OK, mutation=self.prior)
+            return result
+
+    host = OldReceiptHost(CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION")
+    report = run(host)
+    assert report.outcome.status is RunStatus.UNRESOLVED
+    assert report.outcome.reason == "MUTATION_PROOF_UNAVAILABLE"
+    assert report.outcome.prior_mutation is None
+    assert report.outcome.mutations == (MutationRecord(CommitState.OUTCOME_UNKNOWN, None),)
+
+
+def test_conflicting_guard_reply_keeps_current_proof_but_stops():
+    class ConflictingHost(GuardHost):
+        def invoke(self, invocation, capability, call_id, arguments):
+            result = super().invoke(invocation, capability, call_id, arguments)
+            if capability is APPLY:
+                receipt = Receipt("current-receipt", invocation.id, call_id, capability.owner_id,
+                                  capability.capability_id)
+                return replace(result, mutation=MutationRecord(CommitState.COMMITTED, receipt))
+            return result
+
+    report = run(ConflictingHost(CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION"))
+    assert report.outcome.status is RunStatus.UNRESOLVED
+    assert report.outcome.reason == "INVALID_PRIOR_MUTATION"
+    assert report.outcome.prior_mutation is None
+    assert report.outcome.mutations[0].state is CommitState.COMMITTED
+    assert report.outcome.mutations[0].receipt.ref == "current-receipt"
