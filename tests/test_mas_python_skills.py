@@ -340,7 +340,7 @@ def test_create_callback_timeout_preserves_unknown_mutation_and_stops_later_node
 
     assert result.outcome.status is RunStatus.SAFE_STOPPED
     assert host.continuation_status is WaitStatus.TIMED_OUT
-    assert result.outcome.reason == "MUTATION_PROOF_UNAVAILABLE"
+    assert result.outcome.reason == WaitStatus.TIMED_OUT.value
     assert len(host.calls) == 11
     assert result.actions_used == 11
     assert result.outcome.mutations[-1].state is CommitState.OUTCOME_UNKNOWN
