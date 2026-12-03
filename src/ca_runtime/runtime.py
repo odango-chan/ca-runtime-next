@@ -283,7 +283,10 @@ class ExecutionContext:
                     MutationRecord(CommitState.OUTCOME_UNKNOWN, None)
                 )
                 key, default_status = "OUTCOME_UNKNOWN", RunStatus.UNRESOLVED
-                reason, call_status = "HOST_DISPATCH_UNCERTAIN", CallStatus.OUTCOME_UNKNOWN
+                reason, call_status = (
+                    "HOST_DISPATCH_UNCERTAIN",
+                    CallStatus.OUTCOME_UNKNOWN,
+                )
             else:
                 key, default_status = "FAILED", RunStatus.FAILED
                 reason, call_status = "HOST_READ_FAILED", CallStatus.FAILED
@@ -529,18 +532,29 @@ class ExecutionContext:
             verdict = predicate(*args, **kwargs)
         except Exception:
             return self._record(
-                stage, predicate, Verdict.UNKNOWN, refs, "CHECK_EXCEPTION",
-                on_unknown=on_unknown
+                stage,
+                predicate,
+                Verdict.UNKNOWN,
+                refs,
+                "CHECK_EXCEPTION",
+                on_unknown=on_unknown,
             )
         if not isinstance(verdict, Verdict):
             return self._record(stage, predicate, None, refs, "INVALID_CHECK_RESULT")
         return self._record(
-            stage, predicate, verdict, refs,
-            on_fail=on_fail, on_unknown=on_unknown
+            stage, predicate, verdict, refs, on_fail=on_fail, on_unknown=on_unknown
         )
 
     def _record(
-        self, stage, predicate, verdict, refs, reason=None, *, on_fail=None, on_unknown=None
+        self,
+        stage,
+        predicate,
+        verdict,
+        refs,
+        reason=None,
+        *,
+        on_fail=None,
+        on_unknown=None,
     ):
         if verdict is Verdict.UNKNOWN:
             self._block(on_unknown or RunStatus.UNRESOLVED, reason or "CHECK_UNKNOWN")
@@ -613,8 +627,11 @@ class ExecutionContext:
             else:
                 outcome = self._outcome(RunStatus.SUCCEEDED)
         return RunResult(
-            outcome, tuple(self._checks), tuple(self._nodes),
-            self._actions_used, self._action_budget
+            outcome,
+            tuple(self._checks),
+            tuple(self._nodes),
+            self._actions_used,
+            self._action_budget,
         )
 
 
@@ -652,11 +669,10 @@ def run_procedure(
         )
     ):
         raise ValueError("BINDING_ERROR: invalid goal checks")
-    if (
-        len({capability.capability_id for capability in contract.capabilities})
-        != len(contract.capabilities)
-        or len({capability.callable_id for capability in contract.capabilities})
-        != len(contract.capabilities)
+    if len({capability.capability_id for capability in contract.capabilities}) != len(
+        contract.capabilities
+    ) or len({capability.callable_id for capability in contract.capabilities}) != len(
+        contract.capabilities
     ):
         raise ValueError("BINDING_ERROR: duplicate Capability or Callable")
     if any(
