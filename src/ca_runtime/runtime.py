@@ -307,6 +307,14 @@ class ExecutionContext:
         elif reply.prior_mutation is not None:
             status, reason = CallStatus.FAILED, "INVALID_PRIOR_MUTATION"
 
+        if status is CallStatus.DENIED and reply.dispatched is True:
+            if capability.mutation:
+                self._mutations.append(
+                    MutationRecord(CommitState.OUTCOME_UNKNOWN, None)
+                )
+            self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
+            return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
+
         if reply.dispatched is False:
             if (
                 reply.mutation is not None
@@ -348,7 +356,12 @@ class ExecutionContext:
         prior = reply.prior_mutation
         if prior is None and expected is None:
             return self._record_mutation(
-                reply.mutation, capability, call_id, status, reason
+                reply.mutation,
+                capability,
+                call_id,
+                status,
+                reason,
+                dispatched=reply.dispatched,
             )
         if reply.mutation is None and self._valid_prior_mutation(
             prior, capability, call_id, status, expected
@@ -357,7 +370,12 @@ class ExecutionContext:
             return status, reason
         # Preserve any verifiable current effect when a reply supplies both records.
         self._record_mutation(
-            reply.mutation, capability, call_id, CallStatus.OUTCOME_UNKNOWN, None
+            reply.mutation,
+            capability,
+            call_id,
+            CallStatus.OUTCOME_UNKNOWN,
+            "INVALID_PRIOR_MUTATION",
+            dispatched=reply.dispatched,
         )
         return CallStatus.OUTCOME_UNKNOWN, "INVALID_PRIOR_MUTATION"
 
@@ -390,10 +408,26 @@ class ExecutionContext:
             and receipt.capability_id == capability.capability_id
         )
 
-    def _record_mutation(self, mutation, capability, call_id, status, reason):
-        if mutation is None and status in (CallStatus.DENIED, CallStatus.FAILED):
-            # Host classified a denial or failure before submission.
-            return status, reason
+    def _record_mutation(
+        self, mutation, capability, call_id, status, reason, *, dispatched=None
+    ):
+        if mutation is None:
+            if status is CallStatus.DENIED:
+                # A denial is a known pre-dispatch outcome.
+                return status, reason
+            if status is CallStatus.FAILED and dispatched is False:
+                # A known failure before any requested external dispatch.
+                return status, reason
+            if status in (CallStatus.FAILED, CallStatus.OUTCOME_UNKNOWN):
+                # Once dispatch may have happened, missing commit proof is
+                # uncertainty, not a known failure.
+                self._mutations.append(
+                    MutationRecord(CommitState.OUTCOME_UNKNOWN, None)
+                )
+                return (
+                    CallStatus.OUTCOME_UNKNOWN,
+                    reason or "MUTATION_PROOF_UNAVAILABLE",
+                )
         receipt = mutation.receipt if isinstance(mutation, MutationRecord) else None
         if (
             not self._receipt_matches_capability(receipt, capability)
