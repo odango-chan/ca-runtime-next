@@ -96,7 +96,7 @@ A pytest PASS means only that the test assertions passed in that test environmen
 
 ## 3. Runtime components and Host port
 
-The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership and the Skill action ceiling, orchestrates stages, validates `@check` results, and records the actual path. Host validates Invocation and bindings, owns authorization, the effective action-budget ledger (including Host-owned Reconcile READs), Evidence and Receipt verification, reconciliation, and the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Transport, SBI, Codec and Ingress remain separate adapters.
+The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership and the Skill action ceiling, orchestrates stages, validates `@check` results, and records the actual path. Host validates Invocation and bindings, owns authorization, the effective action-budget ledger (including Host-owned Reconcile READs), Evidence and Receipt verification, reconciliation, and the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Network transport, protocol codecs and ingress remain separate adapters outside Runtime.
 
 ~~~python
 class HostPort(Protocol):
@@ -183,7 +183,7 @@ No automatic retry is implied. A new Invocation without the explicit retry refer
 | Protocol codecs | Provider / codec adapter | No protocol-specific decoding or encoding in Runtime |
 | Asynchronous event correlation | Host / Provider integration | No callback kinds, session scopes or protocol transaction logic in Runtime |
 
-Runtime core is protocol-agnostic. It does not implement HTTP, SBI, NAS, NGAP, AMF handlers, database access, or any domain-specific provider. A transport timeout after a possible Mutation dispatch is interpreted through the generic HostResult, CommitState and Receipt contract; Runtime does not infer protocol-specific meaning. The Host owns authentication, callback correlation, response delivery and reconciliation. If a future generic suspend/resume API is required, it must be designed independently of any protocol or business event taxonomy.
+Runtime core is domain- and protocol-agnostic. It does not implement network transports, codecs, ingress handlers, persistence adapters or domain-specific providers. A transport timeout after a possible Mutation dispatch is interpreted through the generic HostResult, CommitState and Receipt contract; Runtime does not infer adapter-specific meaning. The Host owns authentication, callback correlation, response delivery and reconciliation. If a future generic suspend/resume API is required, it must be designed independently of any protocol or application event taxonomy.
 
 ## 7. CLI boundary
 
