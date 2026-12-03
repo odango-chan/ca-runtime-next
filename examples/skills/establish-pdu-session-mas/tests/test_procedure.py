@@ -1,8 +1,6 @@
 import pytest
-
 from scripts.contract import CAPABILITY_BINDINGS, MAX_ACTIONS, OWNER_ID, bind_contract
 from scripts.when import EVENT_TYPE, when
-
 from support import (
     CAPABILITIES,
     CreateSmContextData,
@@ -12,9 +10,7 @@ from support import (
     make_request,
     run_skill,
 )
-
 from ca_runtime import Capability, CommitState, RunStatus, Verdict
-
 
 EXPECTED_CALLS = [
     "SC.VALIDATE_SUBSCRIPTION",
