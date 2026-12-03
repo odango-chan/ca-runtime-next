@@ -178,16 +178,9 @@ class MASHost:
         return True
 
 
-def capabilities(specs):
+def capabilities(specs, owner_id):
     return {
-        capability_id: Capability(
-            CREATE_CONTRACT.OWNER_ID
-            if capability_id.startswith("mas.")
-            else MODIFY_CONTRACT.OWNER_ID,
-            capability_id,
-            callable_id,
-            mutation,
-        )
+        capability_id: Capability(owner_id, capability_id, callable_id, mutation)
         for capability_id, callable_id, mutation in specs
     }
 
@@ -244,7 +237,7 @@ def modify_host_outputs(state):
 
 
 def run_modify(state):
-    bound = capabilities(MODIFY_CONTRACT.CAPABILITY_SPECS)
+    bound = capabilities(MODIFY_CONTRACT.CAPABILITY_SPECS, MODIFY_CONTRACT.OWNER_ID)
     contract = MODIFY_CONTRACT.build_contract(
         "test.nsmf.modify", bound, MODIFY_PROCEDURE.GOAL_CHECKS
     )
@@ -274,7 +267,7 @@ def test_create_preserves_all_thirteen_owner_occurrences_and_same_run_callback()
         (CallbackKind.N2_SETUP_RESPONSE,),
         timeout=2,
     )
-    bound = capabilities(CREATE_CONTRACT.CAPABILITY_SPECS)
+    bound = capabilities(CREATE_CONTRACT.CAPABILITY_SPECS, CREATE_CONTRACT.OWNER_ID)
     contract = CREATE_CONTRACT.build_contract(
         "test.nsmf.create", bound, CREATE_PROCEDURE.GOAL_CHECKS
     )
