@@ -231,6 +231,57 @@ def test_not_committed_route_uses_owner_commit_proof_state():
     assert result.outcome.mutations[0].state is CommitState.NOT_COMMITTED
 
 
+def test_dispatched_mutation_failure_without_commit_proof_is_unresolved():
+    host = RouteHost(
+        HostResult(
+            CallStatus.FAILED,
+            reason="PROVIDER_FAILED",
+            dispatched=True,
+        )
+    )
+    result = execute(host, mutate_with_not_committed_route, capabilities=(MUTATE,))
+
+    assert result.outcome.status is RunStatus.UNRESOLVED
+    assert result.outcome.reason == "PROVIDER_FAILED"
+    assert result.outcome.mutations == (
+        MutationRecord(CommitState.OUTCOME_UNKNOWN, None),
+    )
+    assert result.actions_used == 1
+
+
+def test_pre_dispatch_mutation_failure_without_proof_is_known_failed():
+    host = RouteHost(
+        HostResult(
+            CallStatus.FAILED,
+            reason="VALIDATION_FAILED",
+            dispatched=False,
+        )
+    )
+    result = execute(host, mutate_with_not_committed_route, capabilities=(MUTATE,))
+
+    assert result.outcome.status is RunStatus.FAILED
+    assert result.outcome.reason == "VALIDATION_FAILED"
+    assert result.outcome.mutations == ()
+    assert result.actions_used == 0
+
+
+def test_denied_mutation_cannot_claim_external_dispatch():
+    host = RouteHost(
+        HostResult(
+            CallStatus.DENIED,
+            reason="AUTH_DENIED",
+            dispatched=True,
+        )
+    )
+    result = execute(host, mutate_with_not_committed_route, capabilities=(MUTATE,))
+
+    assert result.outcome.status is RunStatus.UNRESOLVED
+    assert result.outcome.reason == "INVALID_HOST_DISPATCH_ACCOUNTING"
+    assert result.outcome.mutations == (
+        MutationRecord(CommitState.OUTCOME_UNKNOWN, None),
+    )
+
+
 def test_prior_not_committed_receipt_uses_not_committed_route():
     prior = MutationRecord(
         CommitState.NOT_COMMITTED,
