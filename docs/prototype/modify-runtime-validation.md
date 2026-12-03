@@ -21,7 +21,7 @@ python -m pytest
 
 ## 防重结果与证据引用
 
-Host 用 `HostResult.prior_mutation` 返回经验证的原调用记录。Runtime 在报告的 `prior_mutation` 中保留防重命中时的旧 Receipt、状态和原诊断，本次 Run 的 `mutations` 仍只记录本次可能发生的效果。旧引用仅接受已有记录的防重状态，且必须匹配 Owner 和 Capability。Host 按逻辑变更键核验它与本次请求的关系。本次实际提交仍需当前 Invocation 和调用的 Receipt。
+Host 用 `HostResult.prior_mutation` 返回经验证的原调用记录。Runtime 在 `prior_mutation` 中保留旧 Receipt 和原提交状态，在终态 `reason` 中保留防重诊断。本次 Run 的 `mutations` 仍只记录本次可能发生的效果。旧引用仅接受已有记录的防重状态，且必须匹配 Owner 和 Capability。Host 按逻辑变更键核验它与本次请求的关系。本次实际提交仍需当前 Invocation 和调用的 Receipt。
 
 当前状态 Postcondition 按返回的确切 EvidenceRef 逐条校验。即使两条引用使用同一个 Guarantee，过期引用也会阻断 Goal，终态为 `UNRESOLVED`。
 
