@@ -116,6 +116,7 @@ class MASHost:
         self.outputs = outputs
         self.guarantees = guarantees
         self.continuation = continuation
+        self.continuation_status = None
         self.signal_started = Event()
         self.calls = []
         self.evidence = {}
@@ -130,6 +131,7 @@ class MASHost:
         if callable_id == "SSM.SIGNAL_UE_AN" and self.continuation is not None:
             self.signal_started.set()
             result = self.continuation.wait()
+            self.continuation_status = result.status
             if result.status is not WaitStatus.READY:
                 return HostResult(
                     CallStatus.OUTCOME_UNKNOWN,
@@ -337,7 +339,8 @@ def test_create_callback_timeout_preserves_unknown_mutation_and_stops_later_node
     )
 
     assert result.outcome.status is RunStatus.SAFE_STOPPED
-    assert result.outcome.reason == WaitStatus.TIMED_OUT.value
+    assert host.continuation_status is WaitStatus.TIMED_OUT
+    assert result.outcome.reason == "MUTATION_PROOF_UNAVAILABLE"
     assert len(host.calls) == 11
     assert result.actions_used == 11
     assert result.outcome.mutations[-1].state is CommitState.OUTCOME_UNKNOWN
