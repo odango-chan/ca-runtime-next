@@ -317,9 +317,7 @@ class ExecutionContext:
             and not (status is CallStatus.FAILED and reply.dispatched is False)
         )
         if missing_mutation_proof or reason == "MUTATION_PROOF_UNAVAILABLE":
-            self._block(
-                RunStatus.UNRESOLVED, reason or "MUTATION_PROOF_UNAVAILABLE"
-            )
+            self._block(RunStatus.UNRESOLVED, reason or "MUTATION_PROOF_UNAVAILABLE")
             return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
 
         if status is CallStatus.DENIED and (
