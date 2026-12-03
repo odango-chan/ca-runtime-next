@@ -8,8 +8,8 @@ version = "0.1.0.dev0"
 description = "Prototype Python Skill Procedure runtime"
 requires-python = ">=3.11"
 
-[project.optional-dependencies]
-test = ["pytest>=8"]
+[dependency-groups]
+dev = ["pytest>=9,<10", "ruff==0.15.6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -17,3 +17,13 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.uv]
+build-constraint-dependencies = ["setuptools==82.0.0"]

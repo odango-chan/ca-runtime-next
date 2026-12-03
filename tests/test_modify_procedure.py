@@ -5,11 +5,24 @@ from dataclasses import dataclass, replace
 import pytest
 
 from ca_runtime import (
-    CallResult, CallStatus, Capability, CommitState, EvidenceRef, HostResult,
-    Invocation, MutationRecord, Receipt, RunStatus, SkillContract, Subject,
-    Verdict, check, node, procedure, run_procedure,
+    CallResult,
+    CallStatus,
+    Capability,
+    CommitState,
+    EvidenceRef,
+    HostResult,
+    Invocation,
+    MutationRecord,
+    Receipt,
+    RunStatus,
+    SkillContract,
+    Subject,
+    Verdict,
+    check,
+    node,
+    procedure,
+    run_procedure,
 )
-
 
 DECODE = Capability("test-mas", "parse-n1", "SSM.PARSE_N1_MODIFY", False)
 APPLY = Capability("test-mas", "apply-qos", "UPN.MODIFY_QOS_DELTA", True)
@@ -28,8 +41,15 @@ class ModifyRequest:
 class TestHost:
     __test__ = False
 
-    def __init__(self, *, state="APPLIED", proof=True, guarantees=True, applied=None,
-                 retained_n1=True):
+    def __init__(
+        self,
+        *,
+        state="APPLIED",
+        proof=True,
+        guarantees=True,
+        applied=None,
+        retained_n1=True,
+    ):
         self.state = state
         self.proof = proof
         self.guarantees = guarantees
@@ -45,11 +65,22 @@ class TestHost:
             if invocation.id not in self.private_n1:
                 return HostResult(CallStatus.FAILED, reason="N1_ARTIFACT_UNAVAILABLE")
             output = {**TARGET, "requested_kind": "qos_flow_descriptions"}
-            return self._reply(invocation, capability, call_id, output, guarantee=PARSED)
+            return self._reply(
+                invocation, capability, call_id, output, guarantee=PARSED
+            )
 
-        receipt = Receipt("original-receipt", invocation.id, call_id, capability.owner_id, capability.capability_id)
-        commit = (CommitState.OUTCOME_UNKNOWN if self.state == "PFCP_APPLIED_N1N2_FAILED"
-                  else CommitState.COMMITTED)
+        receipt = Receipt(
+            "original-receipt",
+            invocation.id,
+            call_id,
+            capability.owner_id,
+            capability.capability_id,
+        )
+        commit = (
+            CommitState.OUTCOME_UNKNOWN
+            if self.state == "PFCP_APPLIED_N1N2_FAILED"
+            else CommitState.COMMITTED
+        )
         output = {**TARGET, "qos_delta_state": self.state}
         if self.state == "APPLIED":
             output["n1n2_dispatched"] = "1"
@@ -64,15 +95,25 @@ class TestHost:
         return HostResult(CallStatus.OK, output, (ref,), mutation)
 
     def verify_evidence(self, invocation, capability, call_id, evidence):
-        return self.guarantees and self.evidence.get(evidence) == (invocation, capability, call_id)
+        return self.guarantees and self.evidence.get(evidence) == (
+            invocation,
+            capability,
+            call_id,
+        )
 
 
 @check
 def admitted(supi, request):
-    return Verdict.PASS if (
-        supi and 1 <= request.pduSessionId <= 15 and
-        request.entryKind in {"UE_INITIATED", "AMF_INITIATED", "NETWORK_TRIGGERED"}
-    ) else Verdict.FAIL
+    return (
+        Verdict.PASS
+        if (
+            supi
+            and 1 <= request.pduSessionId <= 15
+            and request.entryKind
+            in {"UE_INITIATED", "AMF_INITIATED", "NETWORK_TRIGGERED"}
+        )
+        else Verdict.FAIL
+    )
 
 
 @check
@@ -86,46 +127,73 @@ def n1_parsed(result):
 @check
 def qos_delta_applied(applied, parsed):
     state = applied.get("qos_delta_state")
-    dispatched = (
-        (state == "APPLIED" and applied.get("n1n2_dispatched") == "1")
-        or (state == "ALREADY" and "n1n2_dispatched" not in applied)
+    dispatched = (state == "APPLIED" and applied.get("n1n2_dispatched") == "1") or (
+        state == "ALREADY" and "n1n2_dispatched" not in applied
     )
-    return Verdict.PASS if dispatched and all(
-        isinstance(applied.get(field), str) and applied[field] == parsed[field] for field in FIELDS
-    ) else Verdict.FAIL
+    return (
+        Verdict.PASS
+        if dispatched
+        and all(
+            isinstance(applied.get(field), str) and applied[field] == parsed[field]
+            for field in FIELDS
+        )
+        else Verdict.FAIL
+    )
 
 
 @node
 def decode(ctx):
-    return ctx.observe(DECODE, ue_identity=ctx.subject.supi, psi=ctx.input.pduSessionId,
-                       parse_n1="1")
+    return ctx.observe(
+        DECODE, ue_identity=ctx.subject.supi, psi=ctx.input.pduSessionId, parse_n1="1"
+    )
 
 
 @node
 def apply_delta(ctx, parsed):
-    return ctx.operation(APPLY, ue_identity=ctx.subject.supi, psi=ctx.input.pduSessionId,
-                         qos_flows_delta="1", **{field: parsed.output[field] for field in FIELDS})
+    return ctx.operation(
+        APPLY,
+        ue_identity=ctx.subject.supi,
+        psi=ctx.input.pduSessionId,
+        qos_flows_delta="1",
+        **{field: parsed.output[field] for field in FIELDS},
+    )
 
 
 @node
 def validate_goal(ctx, parsed, applied):
-    if ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)}) is not Verdict.PASS:
+    if (
+        ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)})
+        is not Verdict.PASS
+    ):
         return ctx.stop()
-    if ctx.postcondition(qos_delta_applied, evidence={
-        "applied": (applied, APPLIED), "parsed": (parsed, PARSED),
-    }) is not Verdict.PASS:
+    if (
+        ctx.postcondition(
+            qos_delta_applied,
+            evidence={
+                "applied": (applied, APPLIED),
+                "parsed": (parsed, PARSED),
+            },
+        )
+        is not Verdict.PASS
+    ):
         return ctx.stop()
     return ctx.succeed()
 
 
 @procedure
 def modify(ctx):
-    if ctx.precondition(admitted, supi=ctx.subject.supi, request=ctx.input) is not Verdict.PASS:
+    if (
+        ctx.precondition(admitted, supi=ctx.subject.supi, request=ctx.input)
+        is not Verdict.PASS
+    ):
         return ctx.stop()
     parsed = decode(ctx)
     if parsed.status is not CallStatus.OK:
         return ctx.stop()
-    if ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)}, goal=False) is not Verdict.PASS:
+    if (
+        ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)}, goal=False)
+        is not Verdict.PASS
+    ):
         return ctx.stop()
     applied = apply_delta(ctx, parsed)
     if applied.status is not CallStatus.OK:
@@ -133,13 +201,22 @@ def modify(ctx):
     return validate_goal(ctx, parsed, applied)
 
 
-CONTRACT = SkillContract("test.modify", ModifyRequest, (DECODE, APPLY), (n1_parsed, qos_delta_applied))
-INVOCATION = Invocation("run-1", "test.modify", ModifyRequest(1, "UE_INITIATED"), Subject("test-supi"))
+CONTRACT = SkillContract(
+    "test.modify", ModifyRequest, (DECODE, APPLY), (n1_parsed, qos_delta_applied)
+)
+INVOCATION = Invocation(
+    "run-1", "test.modify", ModifyRequest(1, "UE_INITIATED"), Subject("test-supi")
+)
 
 
 def run(host, entry=modify, invocation=INVOCATION, contract=CONTRACT):
-    return run_procedure(entry, host=host, invocation=invocation, contract=contract,
-                         installed_capabilities=(DECODE, APPLY))
+    return run_procedure(
+        entry,
+        host=host,
+        invocation=invocation,
+        contract=contract,
+        installed_capabilities=(DECODE, APPLY),
+    )
 
 
 def test_modify_matches_both_verified_results_and_retains_receipt():
@@ -203,6 +280,7 @@ def test_forged_and_foreign_call_results_are_rejected():
     host = TestHost()
     run(host, capture)
     for result in (originals[0], CallResult(CallStatus.OK, originals[0].output)):
+
         @procedure
         def use(ctx):
             ctx.postcondition(n1_parsed, evidence={"result": (result, PARSED)})
@@ -245,7 +323,9 @@ def test_checks_consume_runtime_snapshot():
         ctx.postcondition(n1_parsed, evidence={"result": (parsed, PARSED)})
         return ctx.succeed()
 
-    result = run(TestHost(), change_output, contract=replace(CONTRACT, goal_checks=(n1_parsed,)))
+    result = run(
+        TestHost(), change_output, contract=replace(CONTRACT, goal_checks=(n1_parsed,))
+    )
     assert result.outcome.status is RunStatus.SUCCEEDED
 
 
@@ -290,7 +370,9 @@ def test_malformed_mutation_reply_keeps_submission_unresolved():
     report = run(host)
     assert report.outcome.status is RunStatus.UNRESOLVED
     assert report.outcome.reason == "HOST_DISPATCH_UNCERTAIN"
-    assert report.outcome.mutations == (MutationRecord(CommitState.OUTCOME_UNKNOWN, None),)
+    assert report.outcome.mutations == (
+        MutationRecord(CommitState.OUTCOME_UNKNOWN, None),
+    )
     assert [capability for capability, _ in host.calls] == [DECODE, APPLY]
 
 
@@ -299,13 +381,17 @@ def test_malformed_receipt_keeps_submission_unresolved():
         def invoke(self, invocation, capability, call_id, arguments):
             reply = super().invoke(invocation, capability, call_id, arguments)
             if capability is APPLY:
-                return replace(reply, mutation=MutationRecord(CommitState.COMMITTED, {}))
+                return replace(
+                    reply, mutation=MutationRecord(CommitState.COMMITTED, {})
+                )
             return reply
 
     report = run(MalformedReceiptHost())
     assert report.outcome.status is RunStatus.UNRESOLVED
     assert report.outcome.reason == "MUTATION_PROOF_UNAVAILABLE"
-    assert report.outcome.mutations == (MutationRecord(CommitState.OUTCOME_UNKNOWN, None),)
+    assert report.outcome.mutations == (
+        MutationRecord(CommitState.OUTCOME_UNKNOWN, None),
+    )
 
 
 def test_succeed_rejects_incomplete_goal_before_returning_outcome():
@@ -339,8 +425,15 @@ def test_current_state_verifies_each_ref_with_a_shared_guarantee(second_valid):
 
         def verify_evidence(self, invocation, capability, call_id, evidence):
             self.checked_refs.append(evidence.ref)
-            return second_valid if evidence.ref == "other-ref" else super().verify_evidence(
-                invocation, capability, call_id, evidence,
+            return (
+                second_valid
+                if evidence.ref == "other-ref"
+                else super().verify_evidence(
+                    invocation,
+                    capability,
+                    call_id,
+                    evidence,
+                )
             )
 
     @procedure
@@ -367,23 +460,52 @@ class GuardHost(TestHost):
         super().__init__()
         self.status = status
         self.reason = reason
-        receipt = Receipt("original-receipt", "original-run", 7, APPLY.owner_id, APPLY.capability_id)
+        receipt = Receipt(
+            "original-receipt", "original-run", 7, APPLY.owner_id, APPLY.capability_id
+        )
         self.prior = MutationRecord(state, replace(receipt, **receipt_overrides))
 
     def invoke(self, invocation, capability, call_id, arguments):
         if capability is APPLY:
             self.calls.append((capability, arguments))
-            return HostResult(self.status, reason=self.reason, prior_mutation=self.prior)
+            return HostResult(
+                self.status, reason=self.reason, prior_mutation=self.prior
+            )
         return super().invoke(invocation, capability, call_id, arguments)
 
 
-@pytest.mark.parametrize("status,state,reason,terminal", [
-    (CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION", RunStatus.FAILED),
-    (CallStatus.FAILED, CommitState.NOT_COMMITTED, "RETRY_REQUIRED", RunStatus.FAILED),
-    (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN, "MUTATION_PENDING", RunStatus.UNRESOLVED),
-    (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN, "MUTATION_OUTCOME_UNKNOWN", RunStatus.UNRESOLVED),
-])
-def test_guard_hit_keeps_original_receipt_without_recording_a_new_submission(status, state, reason, terminal):
+@pytest.mark.parametrize(
+    "status,state,reason,terminal",
+    [
+        (
+            CallStatus.FAILED,
+            CommitState.COMMITTED,
+            "DUPLICATE_MUTATION",
+            RunStatus.FAILED,
+        ),
+        (
+            CallStatus.FAILED,
+            CommitState.NOT_COMMITTED,
+            "RETRY_REQUIRED",
+            RunStatus.FAILED,
+        ),
+        (
+            CallStatus.OUTCOME_UNKNOWN,
+            CommitState.OUTCOME_UNKNOWN,
+            "MUTATION_PENDING",
+            RunStatus.UNRESOLVED,
+        ),
+        (
+            CallStatus.OUTCOME_UNKNOWN,
+            CommitState.OUTCOME_UNKNOWN,
+            "MUTATION_OUTCOME_UNKNOWN",
+            RunStatus.UNRESOLVED,
+        ),
+    ],
+)
+def test_guard_hit_keeps_original_receipt_without_recording_a_new_submission(
+    status, state, reason, terminal
+):
     host = GuardHost(status, state, reason)
     report = run(host)
     assert report.outcome.status is terminal
@@ -392,31 +514,43 @@ def test_guard_hit_keeps_original_receipt_without_recording_a_new_submission(sta
     assert report.outcome.prior_mutation == host.prior
 
 
-@pytest.mark.parametrize("overrides", [
-    {"owner_id": "wrong-owner"},
-    {"capability_id": "wrong-capability"},
-    {"invocation_id": "run-1", "call_id": 2},
-])
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"owner_id": "wrong-owner"},
+        {"capability_id": "wrong-capability"},
+        {"invocation_id": "run-1", "call_id": 2},
+    ],
+)
 def test_guard_hit_rejects_unbound_original_receipt(overrides):
-    host = GuardHost(CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION", **overrides)
+    host = GuardHost(
+        CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION", **overrides
+    )
     report = run(host)
     assert report.outcome.status is RunStatus.UNRESOLVED
     assert report.outcome.reason == "INVALID_PRIOR_MUTATION"
     assert report.outcome.prior_mutation is None
 
 
-@pytest.mark.parametrize("status,state,reason", [
-    (CallStatus.OUTCOME_UNKNOWN, CommitState.NOT_COMMITTED, "RETRY_REQUIRED"),
-    (CallStatus.FAILED, CommitState.COMMITTED, "RETRY_REQUIRED"),
-    (CallStatus.FAILED, CommitState.NOT_COMMITTED, "DUPLICATE_MUTATION"),
-])
-def test_retry_required_guard_hit_rejects_inconsistent_status_or_state(status, state, reason):
+@pytest.mark.parametrize(
+    "status,state,reason",
+    [
+        (CallStatus.OUTCOME_UNKNOWN, CommitState.NOT_COMMITTED, "RETRY_REQUIRED"),
+        (CallStatus.FAILED, CommitState.COMMITTED, "RETRY_REQUIRED"),
+        (CallStatus.FAILED, CommitState.NOT_COMMITTED, "DUPLICATE_MUTATION"),
+    ],
+)
+def test_retry_required_guard_hit_rejects_inconsistent_status_or_state(
+    status, state, reason
+):
     host = GuardHost(status, state, reason)
     report = run(host)
     assert report.outcome.status is RunStatus.UNRESOLVED
     assert report.outcome.reason == "INVALID_PRIOR_MUTATION"
     assert report.outcome.prior_mutation is None
-    assert report.outcome.mutations == (MutationRecord(CommitState.OUTCOME_UNKNOWN, None),)
+    assert report.outcome.mutations == (
+        MutationRecord(CommitState.OUTCOME_UNKNOWN, None),
+    )
 
 
 def test_uncertain_call_cannot_use_original_receipt_as_current_commit_proof():
@@ -427,12 +561,16 @@ def test_uncertain_call_cannot_use_original_receipt_as_current_commit_proof():
                 return HostResult(CallStatus.OK, mutation=self.prior)
             return result
 
-    host = OldReceiptHost(CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION")
+    host = OldReceiptHost(
+        CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION"
+    )
     report = run(host)
     assert report.outcome.status is RunStatus.UNRESOLVED
     assert report.outcome.reason == "MUTATION_PROOF_UNAVAILABLE"
     assert report.outcome.prior_mutation is None
-    assert report.outcome.mutations == (MutationRecord(CommitState.OUTCOME_UNKNOWN, None),)
+    assert report.outcome.mutations == (
+        MutationRecord(CommitState.OUTCOME_UNKNOWN, None),
+    )
 
 
 def test_conflicting_guard_reply_keeps_current_proof_but_stops():
@@ -440,12 +578,21 @@ def test_conflicting_guard_reply_keeps_current_proof_but_stops():
         def invoke(self, invocation, capability, call_id, arguments):
             result = super().invoke(invocation, capability, call_id, arguments)
             if capability is APPLY:
-                receipt = Receipt("current-receipt", invocation.id, call_id, capability.owner_id,
-                                  capability.capability_id)
-                return replace(result, mutation=MutationRecord(CommitState.COMMITTED, receipt))
+                receipt = Receipt(
+                    "current-receipt",
+                    invocation.id,
+                    call_id,
+                    capability.owner_id,
+                    capability.capability_id,
+                )
+                return replace(
+                    result, mutation=MutationRecord(CommitState.COMMITTED, receipt)
+                )
             return result
 
-    report = run(ConflictingHost(CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION"))
+    report = run(
+        ConflictingHost(CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION")
+    )
     assert report.outcome.status is RunStatus.UNRESOLVED
     assert report.outcome.reason == "INVALID_PRIOR_MUTATION"
     assert report.outcome.prior_mutation is None

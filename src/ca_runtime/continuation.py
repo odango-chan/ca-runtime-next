@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
-from threading import Condition, TIMEOUT_MAX
+from threading import TIMEOUT_MAX, Condition
 from time import monotonic
 
 
@@ -86,7 +86,9 @@ class Continuation:
         if not isfinite(timeout) or not 0 < timeout <= TIMEOUT_MAX:
             raise ValueError("Timeout must be positive and bounded")
         requires_pti = CallbackKind.N1_RELEASE_COMPLETE in expected
-        if requires_pti and (type(release_pti) is not int or not 1 <= release_pti <= 254):
+        if requires_pti and (
+            type(release_pti) is not int or not 1 <= release_pti <= 254
+        ):
             raise ValueError("A Release Complete wait requires the command PTI")
         if not requires_pti and release_pti is not None:
             raise ValueError("Release PTI requires an N1 Release Complete wait")
@@ -113,17 +115,25 @@ class Continuation:
                 or not callback.evidence_ref
                 or (
                     callback.kind is CallbackKind.N1_RELEASE_COMPLETE
-                    and (type(callback.pti) is not int or callback.pti != self._release_pti)
+                    and (
+                        type(callback.pti) is not int
+                        or callback.pti != self._release_pti
+                    )
                 )
             ):
                 return DeliveryStatus.REJECTED
             previous = self._callbacks.get(callback.kind)
             if previous is not None:
-                return DeliveryStatus.DUPLICATE if previous == callback else DeliveryStatus.REJECTED
+                return (
+                    DeliveryStatus.DUPLICATE
+                    if previous == callback
+                    else DeliveryStatus.REJECTED
+                )
             self._callbacks[callback.kind] = callback
             if len(self._callbacks) == len(self._expected):
                 self._result = ContinuationResult(
-                    WaitStatus.READY, tuple(self._callbacks[kind] for kind in self._expected)
+                    WaitStatus.READY,
+                    tuple(self._callbacks[kind] for kind in self._expected),
                 )
                 self._condition.notify_all()
             return DeliveryStatus.ACCEPTED

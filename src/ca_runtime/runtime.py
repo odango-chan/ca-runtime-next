@@ -6,9 +6,21 @@ from dataclasses import dataclass
 from functools import wraps
 
 from .model import (
-    CallResult, CallStatus, Capability, Check, CommitState, EvidenceRef,
-    ExecutionOutcome, HostPort, HostResult, Invocation, MutationRecord, Receipt, RunStatus,
-    SkillContract, Verdict,
+    CallResult,
+    CallStatus,
+    Capability,
+    Check,
+    CommitState,
+    EvidenceRef,
+    ExecutionOutcome,
+    HostPort,
+    HostResult,
+    Invocation,
+    MutationRecord,
+    Receipt,
+    RunStatus,
+    SkillContract,
+    Verdict,
 )
 
 
@@ -63,7 +75,10 @@ _PRIOR_MUTATION_STATES = {
     "DUPLICATE_MUTATION": (CallStatus.FAILED, CommitState.COMMITTED),
     "RETRY_REQUIRED": (CallStatus.FAILED, CommitState.NOT_COMMITTED),
     "MUTATION_PENDING": (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN),
-    "MUTATION_OUTCOME_UNKNOWN": (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN),
+    "MUTATION_OUTCOME_UNKNOWN": (
+        CallStatus.OUTCOME_UNKNOWN,
+        CommitState.OUTCOME_UNKNOWN,
+    ),
 }
 
 
@@ -120,7 +135,10 @@ class ExecutionContext:
         return self._invocation.subject
 
     def _block(self, status: RunStatus, reason: str):
-        if self._blocker is None or _FAILURE_PRIORITY[status] > _FAILURE_PRIORITY[self._blocker[0]]:
+        if (
+            self._blocker is None
+            or _FAILURE_PRIORITY[status] > _FAILURE_PRIORITY[self._blocker[0]]
+        ):
             self._blocker = (status, reason)
 
     def _advance(self):
@@ -130,7 +148,9 @@ class ExecutionContext:
     def _node(self, function, args, kwargs):
         if self._closed:
             raise RuntimeError("Run has already ended")
-        record = NodeRecord(len(self._nodes) + 1, function.__qualname__, self._active_node)
+        record = NodeRecord(
+            len(self._nodes) + 1, function.__qualname__, self._active_node
+        )
         self._nodes.append(record)
         self._active_node = record.index
         try:
@@ -174,7 +194,9 @@ class ExecutionContext:
         if not isinstance(reply, HostResult):
             # A missing or malformed reply can follow a submitted mutation.
             if capability.mutation:
-                self._mutations.append(MutationRecord(CommitState.OUTCOME_UNKNOWN, None))
+                self._mutations.append(
+                    MutationRecord(CommitState.OUTCOME_UNKNOWN, None)
+                )
                 self._block(RunStatus.UNRESOLVED, "HOST_DISPATCH_UNCERTAIN")
                 return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
             self._block(RunStatus.FAILED, "HOST_READ_FAILED")
@@ -184,7 +206,9 @@ class ExecutionContext:
         if not isinstance(status, CallStatus):
             status, reason = CallStatus.OUTCOME_UNKNOWN, "INVALID_HOST_STATUS"
         if capability.mutation:
-            status, reason = self._record_host_mutation(reply, capability, call_id, status, reason)
+            status, reason = self._record_host_mutation(
+                reply, capability, call_id, status, reason
+            )
         elif reply.prior_mutation is not None:
             status, reason = CallStatus.FAILED, "INVALID_PRIOR_MUTATION"
         if status is not CallStatus.OK:
@@ -193,22 +217,32 @@ class ExecutionContext:
 
         snapshot = deepcopy(reply.output)
         result = CallResult(status, deepcopy(snapshot))
-        self._calls[result] = _Call(capability, call_id, result, snapshot, tuple(reply.evidence), observation)
+        self._calls[result] = _Call(
+            capability, call_id, result, snapshot, tuple(reply.evidence), observation
+        )
         if observation:
             self._advance()
             self._latest_observation = result
         return result
 
     def _record_host_mutation(self, reply, capability, call_id, status, reason):
-        expected = _PRIOR_MUTATION_STATES.get(reason) if isinstance(reason, str) else None
+        expected = (
+            _PRIOR_MUTATION_STATES.get(reason) if isinstance(reason, str) else None
+        )
         prior = reply.prior_mutation
         if prior is None and expected is None:
-            return self._record_mutation(reply.mutation, capability, call_id, status, reason)
-        if reply.mutation is None and self._valid_prior_mutation(prior, capability, call_id, status, expected):
+            return self._record_mutation(
+                reply.mutation, capability, call_id, status, reason
+            )
+        if reply.mutation is None and self._valid_prior_mutation(
+            prior, capability, call_id, status, expected
+        ):
             self._prior_mutation = prior
             return status, reason
         # Preserve any verifiable current effect when a reply supplies both records.
-        self._record_mutation(reply.mutation, capability, call_id, CallStatus.OUTCOME_UNKNOWN, None)
+        self._record_mutation(
+            reply.mutation, capability, call_id, CallStatus.OUTCOME_UNKNOWN, None
+        )
         return CallStatus.OUTCOME_UNKNOWN, "INVALID_PRIOR_MUTATION"
 
     def _valid_prior_mutation(self, prior, capability, call_id, status, expected):
@@ -225,7 +259,10 @@ class ExecutionContext:
             and bool(receipt.invocation_id)
             and type(receipt.call_id) is int
             and receipt.call_id > 0
-            and (receipt.invocation_id != self._invocation.id or receipt.call_id < call_id)
+            and (
+                receipt.invocation_id != self._invocation.id
+                or receipt.call_id < call_id
+            )
         )
 
     def _receipt_matches_capability(self, receipt, capability):
@@ -269,30 +306,64 @@ class ExecutionContext:
     ) -> Verdict | None:
         if self._closed or self._blocker:
             return None
-        if (observation is None) == (evidence is None) or (evidence is not None and not evidence):
-            return self._record("POSTCONDITION", predicate, None, (), "INVALID_POSTCONDITION_INPUT")
+        if (observation is None) == (evidence is None) or (
+            evidence is not None and not evidence
+        ):
+            return self._record(
+                "POSTCONDITION", predicate, None, (), "INVALID_POSTCONDITION_INPUT"
+            )
         if getattr(predicate, "_ca_kind", None) != "check":
-            return self._record("POSTCONDITION", predicate, None, (), "INVALID_CHECK_CALLABLE")
+            return self._record(
+                "POSTCONDITION", predicate, None, (), "INVALID_CHECK_CALLABLE"
+            )
         if goal and predicate not in self._contract.goal_checks:
-            return self._record("POSTCONDITION", predicate, None, (), "UNDECLARED_GOAL_CHECK")
+            return self._record(
+                "POSTCONDITION", predicate, None, (), "UNDECLARED_GOAL_CHECK"
+            )
         if observation is not None:
             record = self._calls.get(observation)
-            if record is None or not record.observation or observation is not self._latest_observation:
-                return self._record("POSTCONDITION", predicate, Verdict.UNKNOWN, (), "OBSERVATION_UNAVAILABLE")
+            if (
+                record is None
+                or not record.observation
+                or observation is not self._latest_observation
+            ):
+                return self._record(
+                    "POSTCONDITION",
+                    predicate,
+                    Verdict.UNKNOWN,
+                    (),
+                    "OBSERVATION_UNAVAILABLE",
+                )
             refs = tuple(self._verify_ref(record, item) for item in record.evidence)
             if not refs or any(ref is None for ref in refs):
-                return self._record("POSTCONDITION", predicate, Verdict.UNKNOWN, (), "EVIDENCE_UNAVAILABLE")
-            verdict = self._evaluate("POSTCONDITION", predicate, (deepcopy(record.output),), {}, refs)
+                return self._record(
+                    "POSTCONDITION",
+                    predicate,
+                    Verdict.UNKNOWN,
+                    (),
+                    "EVIDENCE_UNAVAILABLE",
+                )
+            verdict = self._evaluate(
+                "POSTCONDITION", predicate, (deepcopy(record.output),), {}, refs
+            )
         else:
             arguments, refs = {}, []
             for name, (result, guarantee) in evidence.items():
                 record = self._calls.get(result)
                 ref = self._verified_ref(record, guarantee) if record else None
                 if ref is None:
-                    return self._record("POSTCONDITION", predicate, Verdict.UNKNOWN, tuple(refs), "EVIDENCE_UNAVAILABLE")
+                    return self._record(
+                        "POSTCONDITION",
+                        predicate,
+                        Verdict.UNKNOWN,
+                        tuple(refs),
+                        "EVIDENCE_UNAVAILABLE",
+                    )
                 arguments[name] = deepcopy(record.output)
                 refs.append(ref)
-            verdict = self._evaluate("POSTCONDITION", predicate, (), arguments, tuple(refs))
+            verdict = self._evaluate(
+                "POSTCONDITION", predicate, (), arguments, tuple(refs)
+            )
         if goal and verdict is Verdict.PASS:
             self._had_goal_pass = True
             self._goal_passes.add(predicate)
@@ -307,11 +378,18 @@ class ExecutionContext:
         return None
 
     def _verify_ref(self, record: _Call, ref: EvidenceRef) -> str | None:
-        if not isinstance(ref, EvidenceRef) or not isinstance(ref.ref, str) or not ref.ref:
+        if (
+            not isinstance(ref, EvidenceRef)
+            or not isinstance(ref.ref, str)
+            or not ref.ref
+        ):
             return None
         try:
             verified = self._host.verify_evidence(
-                self._invocation, record.capability, record.id, ref,
+                self._invocation,
+                record.capability,
+                record.id,
+                ref,
             )
         except Exception:
             return None
@@ -325,7 +403,9 @@ class ExecutionContext:
         try:
             verdict = predicate(*args, **kwargs)
         except Exception:
-            return self._record(stage, predicate, Verdict.UNKNOWN, refs, "CHECK_EXCEPTION")
+            return self._record(
+                stage, predicate, Verdict.UNKNOWN, refs, "CHECK_EXCEPTION"
+            )
         if not isinstance(verdict, Verdict):
             return self._record(stage, predicate, None, refs, "INVALID_CHECK_RESULT")
         return self._record(stage, predicate, verdict, refs)
@@ -335,15 +415,23 @@ class ExecutionContext:
             self._block(RunStatus.UNRESOLVED, reason or "CHECK_UNKNOWN")
         elif verdict is not Verdict.PASS:
             self._block(RunStatus.FAILED, reason or "CHECK_FAILED")
-        self._checks.append(CheckRecord(
-            stage, getattr(predicate, "__qualname__", "<invalid>"),
-            self._active_node, self._revision if stage == "POSTCONDITION" else None,
-            verdict, refs, reason,
-        ))
+        self._checks.append(
+            CheckRecord(
+                stage,
+                getattr(predicate, "__qualname__", "<invalid>"),
+                self._active_node,
+                self._revision if stage == "POSTCONDITION" else None,
+                verdict,
+                refs,
+                reason,
+            )
+        )
         return verdict
 
     def _outcome(self, status, reason=None):
-        return ExecutionOutcome(status, reason, tuple(self._mutations), self._prior_mutation)
+        return ExecutionOutcome(
+            status, reason, tuple(self._mutations), self._prior_mutation
+        )
 
     def _issue(self, status, reason=None):
         result = self._outcome(status, reason)
@@ -382,7 +470,9 @@ class ExecutionContext:
         if self._blocker:
             outcome = self._outcome(*self._blocker)
         else:
-            issued_revision = next((rev for issued, rev in self._issued if issued is result), None)
+            issued_revision = next(
+                (rev for issued, rev in self._issued if issued is result), None
+            )
             if issued_revision is None:
                 outcome = self._outcome(RunStatus.FAILED, "INVALID_PROCEDURE_RETURN")
             elif issued_revision != self._revision:
@@ -408,17 +498,28 @@ def run_procedure(
     if (
         invocation.event_type != contract.event_type
         or (contract.request_schema is None and invocation.request is not None)
-        or (contract.request_schema is not None and type(invocation.request) is not contract.request_schema)
+        or (
+            contract.request_schema is not None
+            and type(invocation.request) is not contract.request_schema
+        )
     ):
         raise ValueError("BINDING_ERROR: request does not match the Skill contract")
-    if not contract.goal_checks or len(set(contract.goal_checks)) != len(contract.goal_checks) or any(
-        getattr(goal, "_ca_kind", None) != "check" for goal in contract.goal_checks
+    if (
+        not contract.goal_checks
+        or len(set(contract.goal_checks)) != len(contract.goal_checks)
+        or any(
+            getattr(goal, "_ca_kind", None) != "check" for goal in contract.goal_checks
+        )
     ):
         raise ValueError("BINDING_ERROR: invalid goal checks")
-    if len({capability.callable_id for capability in contract.capabilities}) != len(contract.capabilities):
+    if len({capability.callable_id for capability in contract.capabilities}) != len(
+        contract.capabilities
+    ):
         raise ValueError("BINDING_ERROR: duplicate Callable")
-    if any(not any(capability is canonical for canonical in installed_capabilities)
-           for capability in contract.capabilities):
+    if any(
+        not any(capability is canonical for canonical in installed_capabilities)
+        for capability in contract.capabilities
+    ):
         raise ValueError("BINDING_ERROR: noncanonical Capability")
     ctx = ExecutionContext(host, invocation, contract)
     try:
