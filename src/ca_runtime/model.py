@@ -42,7 +42,9 @@ class Capability:
 
 @dataclass(frozen=True)
 class Subject:
-    supi: str
+    """Opaque Host-issued subject reference; Runtime does not interpret identity."""
+
+    ref: str
 
 
 @dataclass(frozen=True)

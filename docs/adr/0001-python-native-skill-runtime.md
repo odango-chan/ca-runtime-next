@@ -1,6 +1,6 @@
-# ADR 0001: Python-native Skill selection and execution
+# ADR 0001: Python-native Skill execution
 
-- **Status:** Proposed (pending PR #2 acceptance)
+- **Status:** Accepted for prototype baseline; domain-neutral boundary amendment pending PR #11
 - **Date:** 2026-12-02
 - **Scope:** ca-runtime-next 0.x prototype only
 
@@ -16,8 +16,8 @@ The first release is a Demo, not a production platform. It should validate the C
 
 Adopt a Python-native authoring convention:
 
-- General Agents read `SKILL.md` and explicit resources. The following three Python modules are CA entry points.
-- `scripts/when.py` exports a plain `when(event: SelectionEvent) -> bool` function over a Host-validated type and typed input. The Skill ID is the `name` field in `SKILL.md` frontmatter and is unique among installed Skills.
+- General Agents read `SKILL.md` and explicit resources. The Skill package may contain `when.py`, `contract.py` and `procedure.py`; these are authoring conventions consumed by their respective outer components, not all Runtime entry points.
+- `scripts/when.py` may export a plain `when(event) -> bool` function for an external Host/Resolver. Runtime does not load or evaluate `when.py`. The Skill ID is the `name` field in `SKILL.md` frontmatter and is unique among installed Skills.
 - `scripts/contract.py` declares the event type, shared request schema and canonical Owner/Provider Capability object references.
 - `scripts/procedure.py` defines the executable Procedure with `@procedure`, independently recorded Nodes with `@node`, and deterministic check functions with the core `@check` decorator.
 - Add `scripts/tools/` and `scripts/lib/` only as needed. Check functions may be colocated in `procedure.py` or imported from optional helpers; `checks.py` is not mandatory and has no special loader role.
@@ -27,22 +27,22 @@ Adopt a Python-native authoring convention:
 - Node identity defaults to the Skill/Procedure/function qualified name; an Invocation-wide index distinguishes repeat and nested calls.
 - Normal Python calls and control flow define the executed path. The Runtime records the path actually taken.
 
-The Runtime is a small set of cooperating responsibilities:
+The Runtime is deliberately narrower than the overall Skill system:
 
-- Resolver evaluates `when()` independently and requires exactly one match. Invalid requests, evaluation errors and ambiguous selection are explicit failures before a Run.
-- Execution Runtime runs the Procedure and Node lifecycle.
-- Host owns Invocation, authorization, Evidence/Receipt boundaries, reconciliation coordination, and response obligations.
+- An external Host/Resolver selects a Skill and validates ingress before invoking Runtime.
+- Execution Runtime runs the already bound Procedure and Node lifecycle.
+- Host owns Invocation validation, authorization, Evidence/Receipt boundaries, reconciliation coordination, and response obligations.
 - Procedure uses ExecutionContext, which calls HostPort before any Provider/Owner operation.
-- Transport, SBI, Codec, and Ingress implementations remain separate extension boundaries.
+- Network transport, protocol codecs, ingress adapters and asynchronous event correlation remain outside Runtime and are supplied by Host/Provider integrations.
 
-Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. `@check` is a core decorator for pure functions returning the explicit `Verdict` enum; it is not a Boolean predicate shortcut. Business success requires a goal Postcondition aggregate of PASS against the latest successful Observation epoch. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits a retry only through a new, explicitly requested and re-authorized Invocation referencing a reconciled `NOT_COMMITTED` Receipt; the retry creates a new linked Receipt. Mutation-key projection and CLI result/exit semantics are specified in the [Runtime architecture](../architecture.md#5-outcome-evidence-receipt-and-reconcile) and [CLI contract](../architecture.md#7-cli-target).
+Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. `@check` is a core decorator for pure functions returning the explicit `Verdict` enum; it is not a Boolean predicate shortcut. Business success requires a goal Postcondition aggregate of PASS against the latest successful Observation epoch. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits a retry only through a new, explicitly requested and re-authorized Invocation referencing a reconciled `NOT_COMMITTED` Receipt; the retry creates a new linked Receipt. Mutation-key projection and the Runtime invocation boundary are specified in the [Runtime architecture](../architecture.md#5-outcome-evidence-receipt-and-reconcile) and [CLI boundary](../architecture.md#7-cli-boundary).
 
 ## Consequences
 
 ### Positive
 
 - Skill authors use familiar Python syntax and can run a Procedure directly through a small CLI once implemented.
-- Selection and execution are separate files and lifecycle phases.
+- Skill selection and Procedure execution are separate lifecycle phases; selection is outside Runtime.
 - No custom Compiler, Python AST frontend, Graph IR, or mandatory LangGraph dependency is needed for the first Demo.
 - Protocol-specific dependencies do not inflate the Runtime core.
 - The same Skill can retain a general `SKILL.md` for non-CA LLMs.
@@ -78,22 +78,21 @@ No HA/clustering/distributed scheduling, production observability stack, multi-t
 
 ## Follow-up evidence required
 
-Before describing this architecture as implemented, the repository must contain a runnable vertical slice and tests covering at least:
+Before describing the Runtime prototype as implemented, tests must cover:
 
-- input validation and selection with zero/one/multiple matches, exceptions and non-Boolean returns;
+- binding an already selected Skill and canonical Capability references;
 - Node registration, repeated invocation identity and exception outcomes;
 - distinction between Check Verdicts and Execution Outcomes;
-- `@check` marker enforcement: unmarked callables and `@node`/`@procedure` callables are rejected by stage APIs; decorator combinations fail binding; direct calls do not record Runtime Verdicts;
-- Check result mapping: raised exception → `UNKNOWN`/`UNRESOLVED` (exit 3); `bool`, `None` or other non-`Verdict` return → invalid result/`FAILED` (exit 1); explicit `FAIL` → `FAILED`; explicit `UNKNOWN` → `UNRESOLVED`;
+- `@check` marker enforcement, decorator exclusivity and invalid return handling;
 - all four stages, including an OK Operation with a FAIL or UNKNOWN Postcondition;
-- success-gate invalidation: a later successful Observation invalidates earlier goal Postcondition PASS results; `ctx.succeed()` cannot succeed until goal checks are re-evaluated against the latest Observation epoch;
+- success-gate invalidation after later Operations or successful Observations;
 - preservation of UNKNOWN;
-- Evidence provenance/verification boundary;
-- Mutation Receipt binding, `mutation_key_fields` projection (schema defaults applied, undeclared extra fields rejected, RFC 8785 JCS canonicalization), duplicate `PENDING`/`COMMITTED`/`OUTCOME_UNKNOWN` behavior and all three Reconcile branches with a test-only in-memory Owner;
-- explicit retry after reconciled `NOT_COMMITTED`, including fresh authorization, a new Receipt linked by `retry_of_receipt_ref`, and rejection of mismatched retry targets;
-- CLI JSON result shape, diagnostic/error codes and exit codes 0/1/2/3, including one success fixture and one pre-run error fixture;
-- `ca dispatch` selection through `when.py` and `ca run` direct Skill execution without loading `when.py`.
+- Evidence provenance and Host verification;
+- Mutation Receipt binding, canonical mutation-key projection, deduplication and all Reconcile branches using a test-only Fake Host;
+- explicit retry after reconciled NOT_COMMITTED, including fresh authorization and a new linked Receipt;
+- action-budget enforcement and failure-route behavior;
+- explicit non-claim that trusted Python is not sandboxed; untrusted generated code must not execute until a real OS-level isolation boundary exists.
 
-Skill-level deterministic tests should live beside each executable Skill under `tests/`; Runtime implementation tests stay in the Runtime repository's top-level `tests/`. Use the real Runtime entry path for Skill acceptance tests. Record whether each test uses a Mock Owner, a real Owner/Provider, or a real end-to-end ingress path; do not infer a higher evidence tier from pytest PASS.
+Skill selection, ingress validation, network transport, protocol codecs and production Host/Provider integration are outside this Runtime repository's acceptance scope. Record whether each test uses a Fake Host, a real Host/Provider or a real end-to-end path; do not infer a higher evidence tier from pytest PASS.
 
-Passing these tests validates only the covered behavior. A pytest PASS is not itself a CA Run `SUCCEEDED` Outcome, and it does not establish production readiness or sandboxing.
+Passing these tests validates only the covered behavior. A pytest PASS is not itself a CA Run SUCCEEDED Outcome, and it does not establish production readiness or sandboxing.

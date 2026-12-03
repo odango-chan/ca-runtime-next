@@ -195,7 +195,7 @@ def execute(host, entry, *, capabilities=(READ,), goal_checks=(ready,)):
         "route-invocation",
         "test.routes",
         None,
-        Subject("test-supi"),
+        Subject("test-subject"),
         8,
     )
     contract = SkillContract(
