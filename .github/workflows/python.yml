@@ -26,5 +26,7 @@ jobs:
           python-version-file: .python-version
       - run: uv sync --locked
       - run: uv run --no-sync ruff check .
+      - name: Temporary Ruff format diff diagnostic
+        run: uv run --no-sync ruff format --diff . || true
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pytest
