@@ -11,10 +11,11 @@ This port preserves the merged Scheme C Owner transaction. It does not use the o
 
 ## Source and contract provenance
 
-- Historical Development E2E source: `odango-chan/ca-skills@494b05f`, PR #84.
-- Published Owner package: `urn:openamsm:mas:tool-contracts` v1alpha4.
-- Owner identity: `openamsm.smf.mas`.
-- Current Owner-linked source: `odango-chan/ca-skills@main`; PR #85's Compiler verification is static evidence only, not a live E2E rerun.
+- **Python port source snapshot:** `odango-chan/ca-skills@8f5679afe4bc434333ec6e028f7bf7f06b199c1b` (Owner-linked main snapshot).
+- **Historical Development E2E source:** `odango-chan/ca-skills@494b05f`, PR #84; this is not the exact source snapshot ported here.
+- Published Owner package: `urn:openamsm:mas:tool-contracts` v1alpha4; Owner identity: `openamsm.smf.mas`.
+- Between the E2E pin and the port snapshot, the dependency and Predicate Schema identities were relinked to Owner v1alpha4 and an explicit `NOT_COMMITTED` route was added to the QoS mutation. The request Schema is byte-identical; the two Operation nodes, argument bindings and Predicate expressions are otherwise unchanged.
+- `ca-skills` PR #85 statically verified the Owner-linked source with released `skillc v2.0.2`; that is not a live E2E of this Python port.
 - Historical real Development E2E: [Scheme C final Create → Modify → Release](https://github.com/odango-chan/ca-agent-demo/tree/main/artifacts/reviews/20261123-scheme-c-final).
 
 The historical Modify run completed two Owner occurrences and verified the QoS delta. It does not qualify this Python port or establish Production Admission. The current Owner publication includes the v1alpha4 Receipt/Commit and Evidence contracts, but this Python port has not yet been exercised against the live Host/Provider.
