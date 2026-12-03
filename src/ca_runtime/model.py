@@ -93,7 +93,7 @@ class HostResult:
     mutation: MutationRecord | None = None
     reason: str | None = None
     prior_mutation: MutationRecord | None = None
-    # False means no requested external action was dispatched; None is conservative.
+    # False proves no requested action was dispatched; None is conservative.
     dispatched: bool | None = None
 
 
