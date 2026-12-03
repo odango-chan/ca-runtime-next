@@ -191,6 +191,26 @@ def test_not_committed_route_uses_owner_commit_proof_state():
     assert result.outcome.mutations[0].state is CommitState.NOT_COMMITTED
 
 
+def test_prior_not_committed_receipt_uses_not_committed_route():
+    prior = MutationRecord(
+        CommitState.NOT_COMMITTED,
+        Receipt("prior-not-committed", "previous-invocation", 1, "test.owner", "test.mutate"),
+    )
+    host = RouteHost(
+        HostResult(
+            CallStatus.FAILED,
+            reason="RETRY_REQUIRED",
+            prior_mutation=prior,
+            dispatched=False,
+        )
+    )
+    result = execute(host, mutate_with_not_committed_route, capabilities=(MUTATE,))
+
+    assert result.outcome.status is RunStatus.SAFE_STOPPED
+    assert result.outcome.reason == "RETRY_REQUIRED"
+    assert result.actions_used == 0
+
+
 def test_precondition_failure_route_is_preserved():
     host = RouteHost(HostResult(CallStatus.FAILED))
     result = execute(host, precondition_with_route)
