@@ -1,9 +1,9 @@
 """Exercise the real Create/Modify Python Skill ports against a fake Owner Host."""
 
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
-import sys
 from threading import Event
 
 from ca_runtime import (
