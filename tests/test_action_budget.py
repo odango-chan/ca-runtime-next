@@ -42,8 +42,7 @@ class RecordingHost:
 
     def verify_evidence(self, invocation, capability, call_id, evidence):
         return (
-            evidence.ref == f"evidence-{call_id}"
-            and evidence.guarantee == "test.ready"
+            evidence.ref == f"evidence-{call_id}" and evidence.guarantee == "test.ready"
         )
 
 
@@ -145,9 +144,7 @@ def test_dispatched_failure_consumes_an_action():
 
 
 def test_unknown_dispatch_accounting_is_counted_conservatively():
-    host = RecordingHost(
-        [HostResult(CallStatus.FAILED, reason="PROVIDER_FAILED")]
-    )
+    host = RecordingHost([HostResult(CallStatus.FAILED, reason="PROVIDER_FAILED")])
     result = execute(host, entry=read_once)
 
     assert result.outcome.status is RunStatus.FAILED
@@ -169,9 +166,7 @@ def test_invalid_skill_budget_is_rejected_before_the_procedure_runs():
 
 
 def test_invalid_dispatch_accounting_fails_closed():
-    host = RecordingHost(
-        [HostResult(CallStatus.OK, {"ready": "1"}, dispatched="no")]
-    )
+    host = RecordingHost([HostResult(CallStatus.OK, {"ready": "1"}, dispatched="no")])
     result = execute(host, entry=read_once)
 
     assert result.outcome.status is RunStatus.UNRESOLVED
