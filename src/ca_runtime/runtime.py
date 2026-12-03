@@ -148,6 +148,19 @@ class ExecutionContext:
     def subject(self):
         return self._invocation.subject
 
+    def capability(self, capability_id: str) -> Capability:
+        """Return the exact canonical Capability declared by this Skill."""
+        if not isinstance(capability_id, str) or not capability_id.strip():
+            raise ValueError("BINDING_ERROR: invalid Capability ID")
+        matches = [
+            capability
+            for capability in self._contract.capabilities
+            if capability.capability_id == capability_id
+        ]
+        if len(matches) != 1:
+            raise ValueError("BINDING_ERROR: Capability is not uniquely declared")
+        return matches[0]
+
     def _block(self, status: RunStatus, reason: str):
         if (
             self._blocker is None
@@ -554,10 +567,13 @@ def run_procedure(
         )
     ):
         raise ValueError("BINDING_ERROR: invalid goal checks")
-    if len({capability.callable_id for capability in contract.capabilities}) != len(
-        contract.capabilities
+    if (
+        len({capability.capability_id for capability in contract.capabilities})
+        != len(contract.capabilities)
+        or len({capability.callable_id for capability in contract.capabilities})
+        != len(contract.capabilities)
     ):
-        raise ValueError("BINDING_ERROR: duplicate Callable")
+        raise ValueError("BINDING_ERROR: duplicate Capability or Callable")
     if any(
         not any(capability is canonical for canonical in installed_capabilities)
         for capability in contract.capabilities
