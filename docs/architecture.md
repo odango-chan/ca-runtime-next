@@ -52,7 +52,7 @@ The Resolver evaluates only the installed candidates' independent `when.py` modu
 
 ### 2.2 Thin Skill contract
 
-The selected Skill exports one `SkillContract(event_type: str, request_schema: type | None, capabilities: tuple[Capability, ...])` as `CONTRACT`. The request schema is the shared request type registered for the event type. The Host checks that the bound contract agrees with the validated event type and schema before starting a Run. A mismatch, unavailable binding or noncanonical reference is `BINDING_ERROR`. Skill context for this Demo is the typed input and Runtime-managed Invocation. No separate context schema is needed.
+The selected Skill exports one `SkillContract(event_type: str, request_schema: type | None, capabilities: tuple[Capability, ...], goal_checks: tuple[Check, ...], max_actions: int | None)` as `CONTRACT`. The request schema is the shared request type registered for the event type. The Host checks that the bound contract agrees with the validated event type and schema before starting a Run. A mismatch, unavailable binding or noncanonical reference is `BINDING_ERROR`. The Host supplies a positive action budget in the validated Invocation; Runtime applies the Skill's optional positive `max_actions` ceiling and passes the effective minimum to HostPort. Skill context for this Demo is the typed input and Runtime-managed Invocation. No separate context schema is needed.
 
 ~~~python
 # scripts/contract.py
@@ -64,6 +64,7 @@ CONTRACT = SkillContract(
     event_type="file_transfer.start",
     request_schema=StartTransferRequest,
     capabilities=(PREPARE_TRANSFER, READ_TRANSFER),
+    max_actions=16,
 )
 ~~~
 
@@ -102,7 +103,7 @@ A pytest PASS means only that the test assertions passed in that test environmen
 
 ## 3. Runtime components and Host port
 
-The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership, orchestrates stages, validates `@check` results, and records the actual path. Host validates Invocation and bindings, owns authorization, Evidence and Receipt verification, coordinates reconciliation, and owns the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Transport, SBI, Codec and Ingress remain separate adapters.
+The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership and the Skill action ceiling, orchestrates stages, validates `@check` results, and records the actual path. Host validates Invocation and bindings, owns authorization, the effective action-budget ledger (including Host-owned Reconcile READs), Evidence and Receipt verification, reconciliation, and the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Transport, SBI, Codec and Ingress remain separate adapters.
 
 ~~~python
 class HostPort(Protocol):
@@ -114,7 +115,7 @@ class HostPort(Protocol):
     def reconcile(self, invocation: Invocation, receipt: Receipt) -> CommitState: ...
 ~~~
 
-`Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request yields `None`, which the context records as `DENIED` without dispatch. Host consumes the grant, enforces the Mutation guard, validates Provider results and checks the Receipt binding before exposing a result. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. Any external side effect initiated by Skill code must be represented by a declared Capability and invoked through HostPort; there is no direct network, filesystem or subprocess escape hatch. `CallResult` contains `outcome: ExecutionOutcome`, `output: object | None`, and zero or more Host-verified Evidence records. The Runtime records results, but does not itself attest facts or decide authorization.
+`Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request is recorded as `DENIED` without dispatch; the Host result marks this as pre-dispatch so Runtime does not consume a Skill action. Host consumes the grant, enforces the Mutation guard and effective action budget, validates Provider results, and checks Receipt/Evidence binding before exposing a result. Host-owned Reconcile READs consume the same effective budget and are tracked in the Host ledger. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. Any external side effect initiated by Skill code must be represented by a declared Capability and invoked through HostPort; there is no direct network, filesystem or subprocess escape hatch. Runtime counts Skill-originated dispatches; Host remains authoritative for the total including internal Reconcile actions.
 
 ## 4. Four execution stages
 
@@ -123,15 +124,23 @@ class HostPort(Protocol):
 | `precondition(check: Check, **facts)` | `Verdict` | Evaluate a pure `@check` readiness function. A required `FAIL` or `UNKNOWN` blocks Operation. |
 | `operation(capability, **args)` | `CallResult` | Invoke a declared Capability through HostPort, and record the call outcome and any Receipt. |
 | `observe(capability, **args)` | `CallResult` | Invoke a declared read-only Capability through HostPort. Obtain facts and verified Evidence for checks. |
-| `postcondition(check: Check, *, observation)` | `Verdict` | Evaluate a pure `@check` goal function against the latest successful Host-verified Observation from this context. |
+| `postcondition(check: Check, *, observation=None, evidence=None, goal=True)` | `Verdict` | Evaluate a pure `@check` against either the latest Observation or named, Host-verified outputs from one or more calls in this Run. |
 
-A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. Runtime accepts only the latest OK Observation result issued by the current context after the last Operation (or in the current read-only flow), and supplies its verified output as the Postcondition callable's sole argument. Each successful Host-verified Observation advances a monotonically increasing observation epoch and invalidates every earlier goal Postcondition result. Each goal Check result is recorded against the epoch of the Observation it evaluated. Missing, stale or unverified required facts yield `UNKNOWN` before Check evaluation. A raised Check exception is recorded as `UNKNOWN` (`CHECK_EXCEPTION`); a non-`Verdict` return is an invalid Check result (`INVALID_CHECK_RESULT`), not `UNKNOWN`.
+A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. A Postcondition may use the latest successful Observation, or a named evidence map such as `evidence={"applied": (applied_result, "mas.upn.qos-delta-applied"), "parsed": (parsed_result, "mas.ssm.n1-modify-parsed")}`. For an evidence map, Runtime resolves each exact CallResult from the current Run and asks Host to verify the requested guarantee; the Check receives the corresponding output values by keyword. Missing, stale, foreign or unverified facts yield `UNKNOWN` before Check evaluation. A successful Observation still advances the observation epoch and invalidates earlier goal passes. A later Operation also invalidates earlier goal passes; a final evidence-map Postcondition can re-establish the declared goal checks against verified outputs from earlier calls in the same Run. A raised Check exception is recorded as `UNKNOWN` (`CHECK_EXCEPTION`); a non-`Verdict` return is an invalid Check result (`INVALID_CHECK_RESULT`), not `UNKNOWN`.
 
-Nodes may use only the stages they need. To return `SUCCEEDED`, the Procedure must evaluate at least one goal Postcondition against the latest successful Observation epoch after its last Operation (or after obtaining the goal facts in a read-only flow). All goal Checks recorded for that latest epoch must be `PASS`, and no later Operation or successful Observation may occur before termination. Each Operation invalidates earlier goal evidence and requires a new successful Observation; each later successful Observation advances the epoch and invalidates all goal PASS results from earlier epochs. Thus, after a Postcondition passes, another successful Observation makes that PASS stale: `ctx.succeed()` without re-evaluating the goal checks against the new latest Observation terminates as `FAILED` with `STALE_GOAL_CHECK` (exit 1). Re-evaluation against the latest Observation may establish a new current-epoch PASS. `ctx.succeed()` and Procedure termination both enforce this gate. A blocked, failed or uncertain required stage precludes success. Operation success, `COMMITTED` or a Node return value alone cannot satisfy the gate.
+Nodes may use only the stages they need. To return `SUCCEEDED`, every declared `goal_check` must have a current `PASS` from the latest goal-verification phase, and no later Operation or successful Observation may occur before termination. An Operation or successful Observation invalidates earlier goal passes. A Procedure may re-evaluate goals after the final Operation using either the latest Observation or named, Host-verified call evidence from the same Run. `ctx.succeed()` and Procedure termination both enforce this gate. A blocked, failed or uncertain required stage precludes success. Operation success, `COMMITTED` or a Node return value alone cannot satisfy the gate.
 
 The Procedure can return `ctx.fail(reason: str)` for known failure, `ctx.unknown(reason: str)` for unresolved facts or effects, or `ctx.stop()` to propagate the recorded blocking stage result. All return `ExecutionOutcome`. For a known denial, the terminal status is `SAFE_STOPPED`; for a known call or Check failure (including an invalid Check callable or non-`Verdict` return) it is `FAILED`. A Check exception or explicit `Verdict.UNKNOWN`, and any outstanding uncertain effect, yields `UNRESOLVED`, even if Procedure code requests a different terminal status. A success request without a goal Check for the latest successful Observation epoch yields `FAILED` unless outstanding uncertainty or denial determines the terminal result. Calling `ctx.stop()` without a recorded blocker is an invalid termination and follows the same rule.
 
-## 5. Outcome, Evidence, Receipt and Reconcile
+## 5. Outcome, Evidence, Receipt, Reconcile and action budget
+
+### 5.1 Action budget
+
+The Host supplies a positive per-Invocation action budget. The Skill may declare an optional positive `limits.maxActions`, represented by `SkillContract.max_actions`. Runtime applies the effective ceiling `min(host_budget, skill_max_actions)` (or the Host budget when the Skill has no ceiling) and passes that effective value to HostPort. Before dispatching another Skill action, Runtime refuses with `ACTION_BUDGET_EXCEEDED` when its Skill-originated action count has reached the ceiling.
+
+Each actually dispatched Skill Operation or Observation consumes one action. A Host result explicitly marked `dispatched=False` is a pre-dispatch refusal and refunds the provisional count; an omitted/unknown dispatch flag is counted conservatively. Host-owned Reconcile READs also consume the same effective budget, but are counted in the Host's authoritative ledger rather than Runtime's `RunResult.actions_used`. The Host must reserve/check that shared budget before every Owner or Provider dispatch, including internal Reconcile.
+
+For the pinned MAS source, Create retains `maxActions=32` for 13 Owner occurrences and Modify retains `maxActions=16` for 2 Owner occurrences. These are Skill ceilings, not claims that the Host's wider budget is 32 or 16.
 
 | Type | Minimal fields and meaning |
 |---|---|
