@@ -6,6 +6,19 @@ CA Runtime Next explores a small Python runtime that can select a Skill through 
 
 > **Project status:** design-baseline stage. The package and CLI described below are target interfaces, not a released or currently installable implementation. Do not treat examples as proof that a feature is implemented.
 
+## Local development
+
+Install uv 0.13.6 and run the checks from the repository root. uv uses Python 3.11 by default for this project and installs the tools from the tracked lockfile.
+
+~~~sh
+uv sync --locked
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync pytest
+~~~
+
+Apply Ruff formatting with `uv run --no-sync ruff format .`. If you change dependencies, regenerate `uv.lock` with `uv lock` and commit it with `pyproject.toml`.
+
 ## Project intent
 
 The prototype aims to demonstrate four things:

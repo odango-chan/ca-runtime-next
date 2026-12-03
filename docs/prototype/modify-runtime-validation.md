@@ -12,12 +12,16 @@
 | Host 私有 N1、缺引用前置停止 | `test_modify_matches_both_verified_results_and_retains_receipt`、`test_missing_private_n1_blocks_mutation` |
 | 完整 Goal 与 Observation 时效 | `test_goal_cannot_omit_a_required_check`、`test_later_observation_invalidates_goal_checks` |
 
-运行方式
+在仓根使用 uv 0.13.6。开发与 CI 默认 Python 3.11。
 
 ~~~sh
-python -m pip install ".[test]"
-python -m pytest
+uv sync --locked
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync pytest
 ~~~
+
+提交前可运行 `uv run --no-sync ruff format .` 应用格式化。
 
 ## 防重结果与证据引用
 
