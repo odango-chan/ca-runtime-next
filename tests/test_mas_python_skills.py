@@ -305,8 +305,7 @@ def test_create_preserves_all_thirteen_owner_occurrences_and_same_run_callback()
     assert host.callback_evidence == ["callback:n2-setup-response"]
     assert len(result.outcome.mutations) == 13
     assert all(
-        mutation.state is CommitState.COMMITTED
-        for mutation in result.outcome.mutations
+        mutation.state is CommitState.COMMITTED for mutation in result.outcome.mutations
     )
 
 
