@@ -2,10 +2,11 @@
 
 ## Pinned source and evidence
 
-- Historical Development E2E Skill source: `odango-chan/ca-skills@494b05f` (PR #84).
-- Historical final E2E report: `ca-agent-demo/artifacts/reviews/20261123-scheme-c-final`.
-- Current Owner publication: `env-openamsm/contracts/mas/v1alpha4`, Owner `openamsm.smf.mas`.
-- The Owner-linked `ca-skills@main` revision was statically verified by PR #85; it has not been rerun through the 2026-11-23 live E2E.
+- Python port source snapshot: `odango-chan/ca-skills@8f5679afe4bc434333ec6e028f7bf7f06b199c1b`.
+- Historical Development E2E Skill source: `odango-chan/ca-skills@494b05f` (PR #84); historical final report: `ca-agent-demo/artifacts/reviews/20261123-scheme-c-final`.
+- Published Owner package: `env-openamsm/contracts/mas/v1alpha4`, Owner `openamsm.smf.mas`.
+- The later source snapshot relinks dependency / Predicate Schema identities to Owner v1alpha4 and adds explicit `NOT_COMMITTED` Operation routes. The Create request Schema is unchanged; node order, arguments and Predicate expressions remain aligned with the E2E pin.
+- PR #85 statically verified the Owner-linked source with released `skillc v2.0.2`; it did not rerun the historical live E2E or execute this Python port.
 
 ## Occurrence mapping
 
