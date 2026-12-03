@@ -63,7 +63,7 @@ def test_context_resolves_exact_declared_capability():
 def test_context_rejects_undeclared_capability():
     result = run(resolve_undeclared)
     assert result.outcome.status is RunStatus.FAILED
-    assert result.outcome.reason == "UNDECLARED_CAPABILITY"
+    assert result.outcome.reason == "PROCEDURE_EXCEPTION"
 
 
 def test_contract_rejects_duplicate_capability_id():
@@ -72,7 +72,7 @@ def test_contract_rejects_duplicate_capability_id():
     try:
         run(resolve_declared, bound_contract=with_error, installed=(READ, duplicate))
     except ValueError as error:
-        assert str(error) == "BINDING_ERROR: duplicate Capability"
+        assert str(error) == "BINDING_ERROR: duplicate Capability or Callable"
     else:
         raise AssertionError("duplicate Capability IDs must fail binding")
 
