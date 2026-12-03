@@ -133,9 +133,17 @@ class MASHost:
             result = self.continuation.wait()
             self.continuation_status = result.status
             if result.status is not WaitStatus.READY:
+                receipt = Receipt(
+                    f"receipt:{invocation.id}:{call_id}",
+                    invocation.id,
+                    call_id,
+                    capability.owner_id,
+                    capability.capability_id,
+                )
                 return HostResult(
                     CallStatus.OUTCOME_UNKNOWN,
                     reason=result.status.value,
+                    mutation=MutationRecord(CommitState.OUTCOME_UNKNOWN, receipt),
                     dispatched=True,
                 )
             self.callback_evidence.extend(
@@ -344,6 +352,7 @@ def test_create_callback_timeout_preserves_unknown_mutation_and_stops_later_node
     assert len(host.calls) == 11
     assert result.actions_used == 11
     assert result.outcome.mutations[-1].state is CommitState.OUTCOME_UNKNOWN
+    assert result.outcome.mutations[-1].receipt.call_id == 11
     assert [call[2] for call in host.calls][-1] == "SSM.SIGNAL_UE_AN"
 
 
