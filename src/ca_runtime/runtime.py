@@ -342,8 +342,10 @@ class ExecutionContext:
         if reply.dispatched is False:
             if (
                 reply.mutation is not None
-                or (status in (CallStatus.OK, CallStatus.OUTCOME_UNKNOWN)
-                    and reply.prior_mutation is None)
+                or (
+                    status in (CallStatus.OK, CallStatus.OUTCOME_UNKNOWN)
+                    and reply.prior_mutation is None
+                )
                 or reply.evidence
             ):
                 self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
