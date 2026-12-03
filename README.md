@@ -2,9 +2,9 @@
 
 **Python-native governed execution for Agent Skills — a lightweight technical prototype.**
 
-CA Runtime Next explores a small Python runtime that can select a Skill through a Python function and execute its procedure through ordinary Python control flow, with explicit CA execution semantics.
+CA Runtime Next executes an already selected and bound Skill Procedure through ordinary Python control flow, with explicit CA execution semantics. Skill discovery, ingress validation and protocol-specific integrations are outside the Runtime core.
 
-> **Project status:** design-baseline stage. The package and CLI described below are target interfaces, not a released or currently installable implementation. Do not treat examples as proof that a feature is implemented.
+> **Project status:** working prototype implementation. The Runtime package is installable from source for development and its core execution APIs are covered by automated tests. There is no published release, production Host/Provider integration, CLI, Resolver, or OS-level sandbox.
 
 ## Local development
 
@@ -21,12 +21,12 @@ Apply Ruff formatting with `uv run --no-sync ruff format .`. If you change depen
 
 ## Project intent
 
-The prototype aims to demonstrate four things:
+The prototype demonstrates four things:
 
-1. A Skill can expose a small Python selection function.
-2. A selected Skill can execute a Python procedure composed of named nodes.
+1. A bound Skill can expose a Python `procedure.py` entry point composed of named Nodes.
+2. Runtime executes ordinary Python control flow while recording Node lifecycle.
 3. The executed path enforces explicit stage and outcome rules: Precondition, Operation, Observation, Postcondition, Outcome, Evidence, Receipt, and Reconcile.
-4. Protocol-specific behavior is supplied through providers and adapters rather than embedded in the Runtime core.
+4. External effects are requested through the HostPort / Capability boundary; protocol implementations remain outside Runtime core.
 
 This repository is intentionally independent during prototyping. Once the design and implementation stabilize, its architecture and integration decisions can be incorporated into `ca-agent-next`, the central CA design and governance repository.
 
@@ -51,20 +51,15 @@ my-skill/
 └── assets/
 ~~~
 
-General Agents use `SKILL.md` and its explicitly referenced resources. CA uses the `name` field in `SKILL.md` frontmatter as the Skill ID; it must be present and unique among installed Skills. The three Python entry modules are loaded by CA tooling. `@procedure`, `@node`, and `@check` are the three core authoring decorators; `@check` is used inside Procedure code and is not a separate entry module. Check functions may live in `procedure.py` or be imported from an optional helper module. The Runtime evaluates them only when passed to `ctx.precondition()` or `ctx.postcondition()`; it does not scan a `checks.py` file or directory. Create `scripts/tools/` or `scripts/lib/` only when needed. `checks.py` is not required and has no special loader convention.
+General Agents use `SKILL.md` and its explicitly referenced resources. CA uses the `name` field in `SKILL.md` frontmatter as the Skill ID; it must be present and unique among installed Skills. The three Python entry modules belong to the Skill package convention. A Resolver outside Runtime may load `when.py`; the Host binds the Contract; Runtime executes `procedure.py` only after receiving an already selected and bound Skill. `@procedure`, `@node`, and `@check` are the three core authoring decorators; `@check` is used inside Procedure code and is not a separate entry module. Check functions may live in `procedure.py` or be imported from an optional helper module. The Runtime evaluates them only when passed to `ctx.precondition()` or `ctx.postcondition()`; it does not scan a `checks.py` file or directory. Create `scripts/tools/` or `scripts/lib/` only when needed. `checks.py` is not required and has no special loader convention.
 
 An executable Skill should keep its deterministic tests in its own optional `tests/` directory. Write them as ordinary pytest functions using normal fixtures and parametrization; an optional `@pytest.mark.case_id("FT-001")` marker can retain an existing Case ID. This is a project convention, not a new Skill entry point or Case DSL. Test-only data belongs under `tests/fixtures/`. An optional `evals/` directory is for LLM/behavioral evaluation cases, not deterministic Runtime tests; it is not required for a Skill. Neither directory is loaded, scanned, or imported by Runtime. Run tests externally with pytest; pytest is a development/test dependency, never a Runtime dependency. Runtime's own unit and integration tests stay in the Runtime repository's top-level `tests/`.
 
 Keep `tests/` and `evals/` in the Skill source repository/source package so contributors can reproduce its checks. A production Runtime bundle may omit these development-only directories without changing the Skill's runtime contract. Test code may read its fixtures; Procedure code remains subject to the Runtime trust and Host/Capability boundaries.
 
-### Selection example
+### Selection boundary
 
-~~~python
-def when(event) -> bool:
-    return event.type == "file_transfer.start" and event.input is not None
-~~~
-
-The Host validates the request before projecting it to `SelectionEvent`. The [selection and binding rules](docs/architecture.md#21-selection-and-input-validation) describe typed input and explicit errors. The [thin Skill contract](docs/architecture.md#22-thin-skill-contract) references canonical Owner/Provider objects also used by the Procedure.
+Skill selection is outside Runtime. A Host/Resolver validates ingress, evaluates any Skill selection rule such as `when.py`, and supplies one already selected Skill with a typed Invocation and bound Contract. Runtime does not load `when.py`, inspect protocol event names, or choose among Skills.
 
 ### Procedure example
 
@@ -109,16 +104,14 @@ def main(ctx):
 
 ## Runtime boundaries
 
-- **Resolver:** discovers candidate Skills and evaluates `when()`.
-- **Execution Runtime:** invokes `@procedure`, records `@node` lifecycle, evaluates `@check` functions through the stage APIs, and exposes the four execution stages.
-- **Host:** owns Invocation handling, validated input projections, authorization, Evidence/Receipt boundaries, reconciliation coordination, and response obligations.
-- **Capability / Provider:** exposes stable Capability identities and implements their Callable behavior.
-- **Transport:** provides protocol transport such as HTTP/2.
-- **SBI Provider:** maps 3GPP SBI operations using their source OpenAPI contracts and a Transport implementation.
-- **Codec Provider:** handles NAS/NGAP encoding and decoding through codec-specific result contracts; NAS/NGAP are not represented as OpenAPI.
-- **Ingress Plugin:** adapts inbound interfaces, for example the AMF-specific `ca-ngc-plugin` route, into a Host Invocation.
+- **Host / Invocation adapter:** authenticates and validates inbound requests, and supplies an immutable Invocation, opaque subject reference, action budget and response obligations.
+- **Resolver (external):** selects one Skill before Runtime is invoked; it is not part of this package.
+- **Execution Runtime:** executes the bound `@procedure`, records `@node` lifecycle, evaluates `@check` functions through stage APIs, and enforces the four execution stages.
+- **Capability / Provider:** exposes canonical Capability identities and implements their Callable behavior.
+- **HostPort:** the only supported route from Procedure code to external operations; Host handles authorization, schema validation, Evidence, Receipt, reconciliation and dispatch.
+- **External adapters:** network transport, protocol codecs, ingress and asynchronous event correlation are owned by Host/Provider integrations. Runtime contains no protocol-specific implementation or callback taxonomy.
 
-Procedure calls travel through ExecutionContext, HostPort and then Provider/Owner. A Skill declares which Capability objects it requires. It does not redefine Provider-owned Capability contracts. Skill-local Tools remain distinct from shared Capabilities; **every external side effect** initiated by Skill code must be represented by a declared Capability and go through the Host/Capability boundary. Host applies authorization, ownership, Evidence and Receipt rules as applicable; Skill code has no direct network, filesystem or subprocess escape hatch.
+Procedure calls travel through ExecutionContext, HostPort and then Provider/Owner. A Skill declares which Capability objects it requires. It does not redefine Provider-owned Capability contracts. Skill-local Tools remain distinct from shared Capabilities. Runtime exposes no network, filesystem or subprocess API, but Python currently runs with process privileges and is not sandboxed; this is an authoring boundary, not a security barrier. Only trusted Procedure code may be executed until a real OS-level isolation boundary exists.
 
 ## Core semantic requirements
 
@@ -137,26 +130,25 @@ Not every Node needs all four stages. Every successful Host-verified Observation
 
 ## Running the prototype
 
+The intended direct Runtime command is:
+
 ~~~bash
-ca dispatch ./skills --input request.json [--retry-of-receipt <receipt-ref>]
 ca run ./skills/file-transfer --input request.json [--retry-of-receipt <receipt-ref>]
 ~~~
 
-`dispatch` evaluates candidate `when.py` files; `run` targets the named Skill directly and does not load `when.py`. Both are target commands, not implemented CLI features. The optional retry flag is Host Invocation metadata, not Skill input. See the [CLI contract](docs/architecture.md#7-cli-target) for the JSON result shape, error codes and exit-code mapping.
+This CLI is a target interface and is not implemented. It assumes a caller has already selected the Skill and validated the request. Skill discovery and `when.py` evaluation are external to Runtime.
 
 ## Demo scope and non-goals
 
 This is a **demo / technical prototype**, not a production Runtime platform.
 
-In scope for the first useful vertical slice:
+In scope for the current prototype:
 
-- local Python execution of trusted Skill code;
-- a minimal Resolver and Procedure/Node lifecycle;
-- the four CA stages and explicit Outcomes;
-- minimal Evidence and Mutation Receipt/Reconcile boundaries;
-- a small CLI;
-- basic structured execution records;
-- focused automated tests and one reproducible end-to-end example. Runtime tests live in the Runtime repository's top-level `tests/`; executable Skills keep their own tests beside the Skill. An in-memory Owner is a test fixture only. pytest is used by development/test workflows, not imported by Runtime.
+- local Python execution of trusted, already-bound Skill code;
+- Procedure / Node lifecycle and the four CA execution stages;
+- explicit Capability calls through HostPort;
+- generic Outcome, Evidence, Mutation Receipt and Reconcile contracts;
+- structured Run records and focused unit/integration tests using a Fake Host.
 
 Explicitly out of scope unless a concrete demo requirement proves otherwise:
 
@@ -186,14 +178,16 @@ The Python prototype is a separate authoring and selection convention. It evalua
 
 | Area | Status |
 |---|---|
-| Governance baseline | In progress |
-| Python Skill authoring convention | Design baseline |
-| Resolver and `when()` | Not implemented |
-| `@procedure` / `@node` / `@check` Runtime | Not implemented |
-| Host / Evidence / Receipt integration | Not implemented |
-| HTTP/2 / SBI / NAS / NGAP adapters | Not implemented |
+| Python Procedure / Node Runtime | Implemented prototype |
+| Precondition / Operation / Observation / Postcondition | Implemented prototype |
+| Capability / HostPort abstraction | Implemented prototype; production Host binding not implemented |
+| Action budget and failure routing | Implemented prototype |
+| Evidence / Receipt / Reconcile boundary | Runtime contract and Fake Host tests; production integration not implemented |
+| Resolver / Skill selection / `when()` | Outside Runtime; not implemented here |
+| Network transport / protocol codecs / ingress | Outside Runtime; not implemented here |
 | CLI | Not implemented |
-| Runnable vertical slice | Not implemented |
+| OS-level sandbox for untrusted Python | Not implemented; do not execute untrusted generated code |
+| Live production end-to-end integration | Not run |
 
 Status labels are intentional: **Not implemented**, **Partial**, and **Verified** must not be conflated.
 

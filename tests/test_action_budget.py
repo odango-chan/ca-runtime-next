@@ -77,7 +77,7 @@ def execute(host, *, host_budget=8, skill_budget=2, entry=read_three):
         "run-1",
         "test.action-budget",
         None,
-        Subject("test-supi"),
+        Subject("test-subject"),
         host_budget,
     )
     contract = SkillContract(

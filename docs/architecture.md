@@ -1,19 +1,19 @@
 # CA Runtime Next — Architecture Baseline
 
-- **Status:** prototype design baseline
-- **Scope:** Python-native Skill selection and governed dynamic execution
-- **Non-goal:** production-grade Runtime platform
+- **Status:** working prototype implementation
+- **Scope:** Python-native execution of an already selected and bound Skill Procedure
+- **Non-goal:** Skill discovery, protocol integrations, production Host platform, or sandboxing
 
-This document records the intended first prototype architecture. It is not evidence that the described APIs or adapters are already implemented.
+This document records the Runtime boundary and the current prototype API. Tests establish only the behavior they exercise; no production integration or security isolation is implied.
 
 ## 1. Design goals
 
-- Use ordinary Python for Skill selection and Procedure authoring.
-- Keep the authoring surface small: `when()`, a declarative Skill contract, and the three core decorators `@procedure`, `@node`, and `@check`.
+- Use ordinary Python syntax for Procedure authoring and execution.
+- Keep the authoring surface small: a bound Skill Contract and the core decorators `@procedure`, `@node`, and `@check`.
 - Use Python function calls and normal control flow as the executed path; do not require authors to maintain a separate graph description.
 - Keep Runtime core small and local-first.
-- Enforce the stage, authorization and outcome rules on the path actually executed.
-- Keep protocol-specific implementations outside the Runtime core.
+- Enforce stage, Capability-call and Outcome rules on the path actually executed.
+- Keep Host, Provider, transport, codec, ingress and domain-specific implementations outside Runtime core.
 - Use a familiar Agent Skill directory layout so `SKILL.md` remains useful to other LLM/Agent environments.
 
 ## 2. Skill package layout
@@ -39,16 +39,9 @@ my-skill/
 
 `SKILL.md` and explicitly referenced resources are the general Agent entry points. The Skill ID is the `name` field in `SKILL.md` frontmatter; it must be present and unique among installed Skills. A missing or duplicate ID is `BINDING_ERROR`. `ca run` reads the same ID from the explicitly targeted Skill; IDs are never derived from directory names. The three Python entry modules are consumed by CA tooling. `@check` is a core authoring decorator, not a separate Runtime entry point; check functions are not a separate entry module: define them in `procedure.py` or import them from an optional helper module. Optional `scripts/tools/` and `scripts/lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` is optional and has no special loader convention.
 
-### 2.1 Selection and input validation
+### 2.1 Selection boundary
 
-The Host maps an authenticated ingress Invocation to a read-only `SelectionEvent(type: str, input: TypedRequest | None)`. The Host maps the ingress route to a registered, nonempty event type and validates the request against that type's shared request schema before calling the Resolver. The Demo declares one schema per event type in Host configuration so selection can use typed input without loading a Skill's Contract or Provider. For `file_transfer.start`, input requires a nonempty string `file_id`. The form with no input is allowed only for an event type configured without a request schema. Reject unregistered types, unexpected fields, missing or null required input, and invalid field values as `INVALID_REQUEST`. For an input-free type, missing and null input both project to `None`. Identity, credentials, raw headers and internal Invocation state stay with the Host.
-
-~~~python
-def when(event) -> bool:
-    return event.type == "file_transfer.start" and event.input is not None
-~~~
-
-The Resolver evaluates only the installed candidates' independent `when.py` modules. Each must export a callable named `when` and return an actual `bool`. A missing entry, import error, exception or other return type aborts selection as `SELECTION_ERROR`, even if another candidate matched. After all candidates were evaluated successfully, zero matches returns `NO_SKILL_MATCHED`, two or more returns `AMBIGUOUS_SKILL_MATCH`, and one proceeds to binding. Selection errors create no Run. Selection imports must not reach the Contract, Procedure, Provider, Codec or Tool modules, and `when()` may use only its event and pure helpers. The prototype uses no priority, semantic fallback or LLM disambiguation. This is a Python prototype selection protocol, including its Host-level schema and match policies.
+Skill selection and ingress validation are outside Runtime. A Host/Resolver may evaluate a Skill's `when.py`, validate a request against the appropriate shared Schema, and select exactly one Skill. It then supplies Runtime with the already selected Skill, a typed Invocation, an opaque subject reference, a bound Contract and canonical Capability references. Runtime does not load `when.py`, interpret event names, decode protocols, or choose among Skills.
 
 ### 2.2 Thin Skill contract
 
@@ -137,7 +130,7 @@ class HostPort(Protocol):
 | `observe(capability, *, failure_routes=None, **args)` | `CallResult` | Invoke a declared READ Capability through HostPort. Obtain facts and verified Evidence for checks. |
 | `postcondition(check: Check, *, observation=None, evidence=None, goal=True, on_fail=None, on_unknown=None)` | `Verdict` | Evaluate a pure `@check` against either the latest Observation or named, Host-verified outputs from one or more calls in this Run. |
 
-A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. The default terminal mapping is `FAIL → FAILED` and `UNKNOWN → UNRESOLVED`; a Skill may preserve a source Node's explicit terminal route with `on_fail` / `on_unknown` on Precondition and Postcondition. For an external call, `failure_routes` may map only `NOT_COMMITTED`, `FAILED`, `OUTCOME_UNKNOWN` and `DENIED` to a non-success `RunStatus`. The Runtime derives `NOT_COMMITTED` from the verified Mutation record, not from an author-supplied status string. Unspecified outcomes use the conservative Runtime defaults. Invalid Check bindings, invalid route declarations, missing or malformed Mutation/Receipt proofs, invalid Host statuses and invalid Host dispatch accounting are protocol failures and cannot be softened by a Skill route. A Postcondition may use the latest successful Observation, or a named evidence map such as `evidence={"applied": (applied_result, "mas.upn.qos-delta-applied"), "parsed": (parsed_result, "mas.ssm.n1-modify-parsed")}`. For an evidence map, Runtime resolves each exact CallResult from the current Run and asks Host to verify the requested guarantee; the Check receives the corresponding output values by keyword. Missing, stale, foreign or unverified facts yield `UNKNOWN` before Check evaluation. A successful Observation still advances the observation epoch and invalidates earlier goal passes. A later Operation also invalidates earlier goal passes; a final evidence-map Postcondition can re-establish the declared goal checks against verified outputs from earlier calls in the same Run. A raised Check exception is recorded as `UNKNOWN` (`CHECK_EXCEPTION`); a non-`Verdict` return is an invalid Check result (`INVALID_CHECK_RESULT`), not `UNKNOWN`.
+A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. The default terminal mapping is `FAIL → FAILED` and `UNKNOWN → UNRESOLVED`; a Skill may preserve a source Node's explicit terminal route with `on_fail` / `on_unknown` on Precondition and Postcondition. For an external call, `failure_routes` may map only `NOT_COMMITTED`, `FAILED`, `OUTCOME_UNKNOWN` and `DENIED` to a non-success `RunStatus`. The Runtime derives `NOT_COMMITTED` from the verified Mutation record, not from an author-supplied status string. Unspecified outcomes use the conservative Runtime defaults. Invalid Check bindings, invalid route declarations, missing or malformed Mutation/Receipt proofs, invalid Host statuses and invalid Host dispatch accounting are protocol failures and cannot be softened by a Skill route. A Postcondition may use the latest successful Observation, or a named evidence map such as `evidence={"applied": (applied_result, "transfer.prepared"), "parsed": (parsed_result, "transfer.state")}`. For an evidence map, Runtime resolves each exact CallResult from the current Run and asks Host to verify the requested guarantee; the Check receives the corresponding output values by keyword. Missing, stale, foreign or unverified facts yield `UNKNOWN` before Check evaluation. A successful Observation still advances the observation epoch and invalidates earlier goal passes. A later Operation also invalidates earlier goal passes; a final evidence-map Postcondition can re-establish the declared goal checks against verified outputs from earlier calls in the same Run. A raised Check exception is recorded as `UNKNOWN` (`CHECK_EXCEPTION`); a non-`Verdict` return is an invalid Check result (`INVALID_CHECK_RESULT`), not `UNKNOWN`.
 
 Nodes may use only the stages they need. To return `SUCCEEDED`, every declared `goal_check` must have a current `PASS` from the latest goal-verification phase, and no later Operation or successful Observation may occur before termination. An Operation or successful Observation invalidates earlier goal passes. A Procedure may re-evaluate goals after the final Operation using either the latest Observation or named, Host-verified call evidence from the same Run. `ctx.succeed()` and Procedure termination both enforce this gate. A blocked, failed or uncertain required stage precludes success. Operation success, `COMMITTED` or a Node return value alone cannot satisfy the gate.
 
@@ -150,8 +143,6 @@ The Procedure can return `ctx.fail(reason: str)` for known failure, `ctx.unknown
 The Host supplies a positive per-Invocation action budget. The Skill may declare an optional positive `limits.maxActions`, represented by `SkillContract.max_actions`. Runtime applies the effective ceiling `min(host_budget, skill_max_actions)` (or the Host budget when the Skill has no ceiling) and passes that effective value to HostPort. Before dispatching another Skill action, Runtime refuses with `ACTION_BUDGET_EXCEEDED` when its Skill-originated action count has reached the ceiling.
 
 Each actually dispatched Skill Operation or Observation consumes one action. A Host result explicitly marked `dispatched=False` means that no requested external action was dispatched (for example, a pre-dispatch refusal or dedupe resolution), so Runtime refunds the provisional Skill-action count; an omitted/unknown dispatch flag is counted conservatively. Any Host-owned Reconcile READ used to reach that result still consumes the same effective budget and is counted in the Host's authoritative ledger rather than Runtime's `RunResult.actions_used`. The Host must reserve/check that shared budget before every Owner or Provider dispatch, including internal Reconcile.
-
-For the pinned MAS source, Create retains `maxActions=32` for 13 Owner occurrences and Modify retains `maxActions=16` for 2 Owner occurrences. These are Skill ceilings, not claims that the Host's wider budget is 32 or 16.
 
 | Type | Minimal fields and meaning |
 |---|---|
@@ -181,72 +172,22 @@ On an uncertain call, Host may first reconcile using the original Receipt under 
 
 No automatic retry is implied. A new Invocation without the explicit retry reference does not clear an unresolved or `NOT_COMMITTED` key. The Demo must exercise the guard across Invocations within a single Host session. The guard is scoped to one Host session; cross-process retry and crash recovery are outside the Demo. Acceptance tests must verify that an eligible retry creates a new Receipt linked to the original and that the original Receipt remains unchanged.
 
-## 6. Protocol and integration boundaries
+## 6. Integration boundaries
 
-| Concern | Boundary | Responsibility |
+| Concern | Owner | Runtime responsibility |
 |---|---|---|
-| HTTP/2 | Transport | Protocol connection/stream transport |
-| 3GPP SBI | SBI Provider | Maps SBI/OpenAPI operations to Capability calls over a Transport |
-| OpenAPI source | Schema Catalog / Provider input | Preserve source documents and their references; do not embed the whole catalog in Runtime |
-| NAS | Codec Provider | Encode/decode NAS and expose a codec-specific result contract |
-| NGAP | Codec Provider | Encode/decode NGAP and expose a codec-specific result contract |
-| Inbound AMF Handler | Ingress Plugin | Receives the AMF-specific request and creates a Host Invocation |
+| Skill selection and ingress validation | Host / Resolver | None; Runtime receives a bound Skill and validated Invocation |
+| Capability identity and contract | Owner / Provider | Hold an opaque canonical reference and invoke it through HostPort |
+| Authorization and external dispatch | Host | Runtime calls HostPort; it does not access external systems directly through a Runtime API |
+| Network transport | Host / Provider adapter | No transport implementation in Runtime |
+| Protocol codecs | Provider / codec adapter | No protocol-specific decoding or encoding in Runtime |
+| Asynchronous event correlation | Host / Provider integration | No callback kinds, session scopes or protocol transaction logic in Runtime |
 
-Additional rules:
+Runtime core is protocol-agnostic. It does not implement HTTP, SBI, NAS, NGAP, AMF handlers, database access, or any domain-specific provider. A transport timeout after a possible Mutation dispatch is interpreted through the generic HostResult, CommitState and Receipt contract; Runtime does not infer protocol-specific meaning. The Host owns authentication, callback correlation, response delivery and reconciliation. If a future generic suspend/resume API is required, it must be designed independently of any protocol or business event taxonomy.
 
-- Runtime core does not implement HTTP/2, SBI, NAS, or NGAP protocol stacks.
-- SBI Provider may use an HTTP/2 Transport. An HTTP timeout after a Mutation request was sent is not proof that the Mutation failed.
-- NAS/NGAP are not represented as OpenAPI. Codec Providers expose decode-result contracts with protocol/release identity and diagnostic information.
-- A Codec is not invoked during Skill selection. The Resolver must not depend on decoding that can only happen after a Skill is selected.
-- The AMF-specific `ca-ngc-plugin` ingress route remains a plugin responsibility; it is not a generic HTTP server embedded in Runtime.
+## 7. CLI boundary
 
-## 7. CLI target
-
-~~~bash
-ca dispatch ./skills --input request.json [--retry-of-receipt <receipt-ref>]
-ca run ./skills/file-transfer --input request.json [--retry-of-receipt <receipt-ref>]
-~~~
-
-Both commands take a JSON object with `type` and optional `input` (see Section 2.1). `dispatch` validates the request, evaluates each candidate Skill's `when.py`, and requires exactly one match. `run` explicitly selects a Skill directory, skips Resolver matching and does not require or load `when.py`; it still requires `SKILL.md`/Skill ID validation, Host request validation, Contract binding and authorization. The optional `--retry-of-receipt` flag supplies Host Invocation metadata and is never added to the Skill request body. These commands describe target interfaces.
-
-Both commands write exactly one UTF-8 JSON object to stdout; human-readable logs, if any, go to stderr. The result has this shape:
-
-~~~json
-{
-  "runId": "run-001",
-  "skillId": "file-transfer",
-  "verdicts": [
-    {"stage": "PRECONDITION", "nodeId": {"skillId": "file-transfer", "procedure": "scripts.procedure.transfer", "node": "scripts.procedure.prepare"}, "check": "scripts.procedure.transfer_ready", "verdict": "PASS", "observationEpoch": null, "diagnosticCode": null},
-    {"stage": "POSTCONDITION", "nodeId": {"skillId": "file-transfer", "procedure": "scripts.procedure.transfer", "node": "scripts.procedure.prepare"}, "check": "scripts.procedure.transfer_prepared", "verdict": "PASS", "observationEpoch": 1, "diagnosticCode": null}
-  ],
-  "outcome": {
-    "status": "SUCCEEDED",
-    "reason": null,
-    "mutations": [{"commitState": "COMMITTED", "receiptRef": "receipt-001"}]
-  },
-  "evidenceRefs": ["evidence-001"],
-  "receiptRefs": ["receipt-001"],
-  "error": null
-}
-~~~
-
-`runId` is null until a Run starts. `skillId` is the `SKILL.md` frontmatter `name` of the uniquely selected or explicitly targeted Skill when known, otherwise null. `verdicts` is an execution-ordered array; each item contains `stage` (`PRECONDITION` or `POSTCONDITION`), `nodeId` as `{skillId, procedure, node}` (the Skill ID plus the Procedure and Node Python qualified names), fully qualified `check`, `verdict` (`PASS`, `FAIL`, `UNKNOWN`, or null when no valid Verdict was produced), `observationEpoch` (integer for a Postcondition, otherwise null), and `diagnosticCode` (or null). `outcome` is null before a Run starts; otherwise it contains the Run `status`, optional stable `reason` code, and `mutations` array of `{commitState, receiptRef}`. `evidenceRefs` and `receiptRefs` are arrays of reference strings. `error` is null or `{code, message}`; it is populated for pre-run errors and for terminal Runtime diagnostics.
-
-A pre-run error has `runId: null`, `outcome: null`, empty `verdicts`/reference arrays, and a non-null `error`; `skillId` is populated only if a unique/explicit target is already known. For example, a `ca dispatch` with no matching Skill returns:
-
-~~~json
-{
-  "runId": null,
-  "skillId": null,
-  "verdicts": [],
-  "outcome": null,
-  "evidenceRefs": [],
-  "receiptRefs": [],
-  "error": {"code": "NO_SKILL_MATCHED", "message": "No Skill matched the validated request"}
-}
-~~~
-
-Pre-run codes are `INVALID_REQUEST`, `NO_SKILL_MATCHED`, `AMBIGUOUS_SKILL_MATCH`, `SELECTION_ERROR`, `BINDING_ERROR`, and `RETRY_NOT_ELIGIBLE` (exit 2). In-Run diagnostics map as follows: `INVALID_CHECK_CALLABLE`, `INVALID_CHECK_RESULT`, `STALE_GOAL_CHECK`, `DUPLICATE_MUTATION`, `RETRY_REQUIRED`, `RETRY_TARGET_MISMATCH`, and `AUTHORIZATION_DENIED` produce `FAILED` or `SAFE_STOPPED` (exit 1); `CHECK_EXCEPTION`, `MUTATION_PENDING`, and `MUTATION_OUTCOME_UNKNOWN` produce `UNRESOLVED` (exit 3). Exit codes are 0 for `SUCCEEDED`, 1 for `FAILED` or `SAFE_STOPPED`, 2 for a pre-run request/selection/binding/retry error, and 3 for `UNRESOLVED`.
+The Runtime currently exposes a Python API (`run_procedure`) rather than a command-line interface. A future `ca run` command may load one explicitly selected Skill, bind its Contract and invoke the Runtime. Skill discovery, multi-Skill selection, ingress validation and `when.py` evaluation remain external adapter responsibilities. CLI behavior is not implemented or claimed by this repository.
 
 ## 8. Demo scope and explicit non-goals
 
