@@ -163,6 +163,8 @@ def verify_modify_completion(ctx, parsed, applied):
                 "parsed": (parsed, "ssm.n1-modify-parsed"),
             },
             goal=True,
+            on_fail=RunStatus.SAFE_STOPPED,
+            on_unknown=RunStatus.SAFE_STOPPED,
         )
         is not Verdict.PASS
     ):
