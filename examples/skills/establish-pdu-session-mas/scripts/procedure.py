@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from ca_runtime import CallStatus, Verdict, check, node, procedure
+from ca_runtime import CallStatus, RunStatus, Verdict, check, node, procedure
 
 SUBSCRIPTION = "mas.sc.subscription.validate"
 SECONDARY_AUTH = "mas.saa.secondary.auth"
@@ -18,13 +18,46 @@ SIGNAL_UE_AN = "mas.ssm.ue.an.signal"
 MODIFY_UP_SESSION = "mas.upn.up.session.modify"
 EMIT_EVENTS = "mas.se.events.emit"
 
+SAFE_STOP_ROUTES = {
+    "NOT_COMMITTED": RunStatus.SAFE_STOPPED,
+    "FAILED": RunStatus.SAFE_STOPPED,
+    "OUTCOME_UNKNOWN": RunStatus.SAFE_STOPPED,
+    "DENIED": RunStatus.SAFE_STOPPED,
+}
+VALIDATE_SUBSCRIPTION_ROUTES = {
+    "NOT_COMMITTED": RunStatus.SAFE_STOPPED,
+    "FAILED": RunStatus.SAFE_STOPPED,
+    "OUTCOME_UNKNOWN": RunStatus.UNRESOLVED,
+    "DENIED": RunStatus.FAILED,
+}
+SECONDARY_AUTH_ROUTES = {
+    "NOT_COMMITTED": RunStatus.FAILED,
+    "FAILED": RunStatus.FAILED,
+    "OUTCOME_UNKNOWN": RunStatus.UNRESOLVED,
+    "DENIED": RunStatus.FAILED,
+}
+
 
 def _is_mapping(value: object) -> bool:
     return isinstance(value, Mapping)
 
 
-def _operation(ctx, capability_id, predicate, guarantee, **arguments):
-    result = ctx.operation(ctx.capability(capability_id), **arguments)
+def _operation(
+    ctx,
+    capability_id,
+    predicate,
+    guarantee,
+    *,
+    failure_routes=SAFE_STOP_ROUTES,
+    on_fail=RunStatus.SAFE_STOPPED,
+    on_unknown=RunStatus.SAFE_STOPPED,
+    **arguments,
+):
+    result = ctx.operation(
+        ctx.capability(capability_id),
+        failure_routes=failure_routes,
+        **arguments,
+    )
     if result.status is not CallStatus.OK:
         return None
     if (
@@ -32,6 +65,8 @@ def _operation(ctx, capability_id, predicate, guarantee, **arguments):
             predicate,
             evidence={"result": (result, guarantee)},
             goal=False,
+            on_fail=on_fail,
+            on_unknown=on_unknown,
         )
         is not Verdict.PASS
     ):
@@ -199,6 +234,9 @@ def validate_sm_subscription(ctx):
         SUBSCRIPTION,
         subscription_validated,
         "sc.subscription-validated",
+        failure_routes=VALIDATE_SUBSCRIPTION_ROUTES,
+        on_fail=RunStatus.SAFE_STOPPED,
+        on_unknown=RunStatus.UNRESOLVED,
         ue_identity=ctx.subject.supi,
         psi=ctx.input.pduSessionId,
         dnn=ctx.input.dnn,
@@ -213,6 +251,9 @@ def skip_secondary_authentication(ctx):
         SECONDARY_AUTH,
         secondary_auth_skipped,
         "saa.secondary-auth-disposition",
+        failure_routes=SECONDARY_AUTH_ROUTES,
+        on_fail=RunStatus.FAILED,
+        on_unknown=RunStatus.UNRESOLVED,
         ue_identity=ctx.subject.supi,
         required="0",
     )
