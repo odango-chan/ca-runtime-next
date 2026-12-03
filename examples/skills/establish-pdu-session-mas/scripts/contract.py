@@ -1,11 +1,9 @@
 """Host-bound contract for the MAS initial PDU Session Skill."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 
 from ca_runtime import Capability, SkillContract
-
-from .procedure import GOAL_CHECKS
 
 OWNER_ID = "openamsm.smf.mas"
 MAX_ACTIONS = 32
@@ -55,6 +53,7 @@ class EstablishmentRequest:
 def build_contract(
     event_type: str,
     canonical_capabilities: Mapping[str, Capability],
+    goal_checks: tuple,
 ) -> SkillContract:
     """Bind the Skill to Host-supplied canonical Owner Capability objects.
 
@@ -86,6 +85,6 @@ def build_contract(
         event_type=event_type,
         request_schema=EstablishmentRequest,
         capabilities=tuple(ordered),
-        goal_checks=GOAL_CHECKS,
+        goal_checks=tuple(goal_checks),
         max_actions=MAX_ACTIONS,
     )
