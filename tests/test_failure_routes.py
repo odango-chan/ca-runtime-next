@@ -173,7 +173,9 @@ def test_operation_failure_route_maps_failed_to_safe_stopped():
 
 
 def test_not_committed_route_uses_owner_commit_proof_state():
-    receipt = Receipt("not-committed", "route-invocation", 1, "test.owner", "test.mutate")
+    receipt = Receipt(
+        "not-committed", "route-invocation", 1, "test.owner", "test.mutate"
+    )
     host = RouteHost(
         HostResult(
             CallStatus.FAILED,
