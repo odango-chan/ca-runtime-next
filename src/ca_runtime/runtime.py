@@ -273,7 +273,7 @@ class ExecutionContext:
         mutation_count_before = len(self._mutations)
         prior_mutation_before = self._prior_mutation
         # Reserve one Skill-originated action. A Host may refund it only when
-        # it explicitly confirms that the request was rejected before dispatch.
+        # it confirms no requested external action was dispatched.
         self._actions_used += 1
         try:
             reply = self._host.invoke(self._invocation, capability, call_id, arguments)
