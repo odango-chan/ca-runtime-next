@@ -205,7 +205,7 @@ CONTRACT = SkillContract(
     "test.modify", ModifyRequest, (DECODE, APPLY), (n1_parsed, qos_delta_applied)
 )
 INVOCATION = Invocation(
-    "run-1", "test.modify", ModifyRequest(1, "UE_INITIATED"), Subject("test-supi")
+    "run-1", "test.modify", ModifyRequest(1, "UE_INITIATED"), Subject("test-supi"), 64
 )
 
 
