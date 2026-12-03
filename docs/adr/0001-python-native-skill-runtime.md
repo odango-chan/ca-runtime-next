@@ -1,6 +1,6 @@
 # ADR 0001: Python-native Skill execution
 
-- **Status:** Accepted for prototype baseline; domain-neutral boundary amendment pending PR #11
+- **Status:** Proposed (pending PR #2 acceptance)
 - **Date:** 2026-12-02
 - **Scope:** ca-runtime-next 0.x prototype only
 
@@ -35,7 +35,7 @@ The Runtime is deliberately narrower than the overall Skill system:
 - Procedure uses ExecutionContext, which calls HostPort before any Provider/Owner operation.
 - Network transport, protocol codecs, ingress adapters and asynchronous event correlation remain outside Runtime and are supplied by Host/Provider integrations.
 
-Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. `@check` is a core decorator for pure functions returning the explicit `Verdict` enum; it is not a Boolean predicate shortcut. Business success requires a goal Postcondition aggregate of PASS against the latest successful Observation epoch. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits a retry only through a new, explicitly requested and re-authorized Invocation referencing a reconciled `NOT_COMMITTED` Receipt; the retry creates a new linked Receipt. Mutation-key projection and the Runtime invocation boundary are specified in the [Runtime architecture](../architecture.md#5-outcome-evidence-receipt-and-reconcile) and [CLI boundary](../architecture.md#7-cli-boundary).
+Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. `@check` is a core decorator for pure functions returning the explicit `Verdict` enum; it is not a Boolean predicate shortcut. Business success requires a goal Postcondition aggregate of PASS against the latest successful Observation epoch. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits a retry only through a new, explicitly requested and re-authorized Invocation referencing a reconciled `NOT_COMMITTED` Receipt; the retry creates a new linked Receipt. Mutation-key projection and CLI result/exit semantics are specified in the [Runtime architecture](../architecture.md#5-outcome-evidence-receipt-and-reconcile) and [CLI contract](../architecture.md#7-cli-target).
 
 ## Consequences
 

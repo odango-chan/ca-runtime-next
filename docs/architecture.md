@@ -29,7 +29,7 @@ my-skill/
 │   └── lib/         # optional Skill-local helpers
 ├── tests/           # optional; expected for executable Skills
 │   ├── conftest.py
-│   ├── test_procedure.py
+│   ├── test_transfer.py
 │   └── fixtures/
 ├── evals/           # optional LLM/behavioral evaluations
 │   └── ...
@@ -50,13 +50,13 @@ The selected Skill provides a Host-bindable `SkillContract(event_type: str, requ
 ~~~python
 # scripts/contract.py
 from ca_runtime import SkillContract
-from demo_owner.capabilities import PREPARE_WORK_ITEM, READ_WORK_ITEM
-from demo_requests import StartWorkItemRequest
+from demo_owner.capabilities import PREPARE_TRANSFER, READ_TRANSFER
+from demo_requests import StartTransferRequest
 
 CONTRACT = SkillContract(
-    event_type="work_item.start",
-    request_schema=StartWorkItemRequest,
-    capabilities=(PREPARE_WORK_ITEM, READ_WORK_ITEM),
+    event_type="file_transfer.start",
+    request_schema=StartTransferRequest,
+    capabilities=(PREPARE_TRANSFER, READ_TRANSFER),
     max_actions=16,
 )
 ~~~
@@ -77,7 +77,7 @@ The [README example](../README.md#procedure-example) illustrates these target in
 
 ### 2.4 Skill-local tests and evaluations
 
-An executable Skill should keep its deterministic tests in its own optional `tests/` directory. Tests are ordinary pytest functions and may use fixtures, parametrization and an optional `@pytest.mark.case_id("EX-001")` marker to preserve a Case ID. A Case is a test function plus its assertions and evidence; CA does not define a Case DSL, Case compiler or separate Case runner. Test data belongs under `tests/fixtures/`.
+An executable Skill should keep its deterministic tests in its own optional `tests/` directory. Tests are ordinary pytest functions and may use fixtures, parametrization and an optional `@pytest.mark.case_id("FT-001")` marker to preserve a Case ID. A Case is a test function plus its assertions and evidence; CA does not define a Case DSL, Case compiler or separate Case runner. Test data belongs under `tests/fixtures/`.
 
 An optional `evals/` directory is reserved for LLM/behavioral evaluations such as instruction following, Skill selection and response quality. It is not the place for deterministic Runtime contract tests, and this prototype does not define a new eval schema or require an eval runner.
 
@@ -119,7 +119,7 @@ class HostPort(Protocol):
 
 `HostResult` is the Host-validated response for one call: `status`, `output`, verified `evidence`, a current `mutation` or `prior_mutation` proof, a diagnostic `reason`, and `dispatched` accounting. Authorization, Provider dispatch, deduplication and Reconcile remain internal Host responsibilities; they are not separate methods exposed to the Skill Runtime.
 
-`Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request is recorded as `DENIED` without dispatch; the Host result marks this as pre-dispatch so Runtime does not consume a Skill action. Host consumes the grant, enforces the Mutation guard and effective action budget, validates Provider results, and checks Receipt/Evidence binding before exposing a result. Host-owned Reconcile READs consume the same effective budget and are tracked in the Host ledger. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. Any external side effect initiated by Skill code must be represented by a declared Capability and invoked through HostPort. Runtime exposes no direct network, filesystem or subprocess API, but the current Python process is not sandboxed; this is an authoring constraint, not an enforced security boundary. Runtime counts Skill-originated dispatches; Host remains authoritative for the total including internal Reconcile actions.
+`Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request is recorded as `DENIED` without dispatch; the Host result marks this as pre-dispatch so Runtime does not consume a Skill action. Host consumes the grant, enforces the Mutation guard and effective action budget, validates Provider results, and checks Receipt/Evidence binding before exposing a result. Host-owned Reconcile READs consume the same effective budget and are tracked in the Host ledger. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. Any external side effect initiated by Skill code must be represented by a declared Capability and invoked through HostPort; there is no direct network, filesystem or subprocess escape hatch. Runtime counts Skill-originated dispatches; Host remains authoritative for the total including internal Reconcile actions.
 
 ## 4. Four execution stages
 
@@ -130,7 +130,7 @@ class HostPort(Protocol):
 | `observe(capability, *, failure_routes=None, **args)` | `CallResult` | Invoke a declared READ Capability through HostPort. Obtain facts and verified Evidence for checks. |
 | `postcondition(check: Check, *, observation=None, evidence=None, goal=True, on_fail=None, on_unknown=None)` | `Verdict` | Evaluate a pure `@check` against either the latest Observation or named, Host-verified outputs from one or more calls in this Run. |
 
-A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. The default terminal mapping is `FAIL → FAILED` and `UNKNOWN → UNRESOLVED`; a Skill may preserve a source Node's explicit terminal route with `on_fail` / `on_unknown` on Precondition and Postcondition. For an external call, `failure_routes` may map only `NOT_COMMITTED`, `FAILED`, `OUTCOME_UNKNOWN` and `DENIED` to a non-success `RunStatus`. The Runtime derives `NOT_COMMITTED` from the verified Mutation record, not from an author-supplied status string. Unspecified outcomes use the conservative Runtime defaults. Invalid Check bindings, invalid route declarations, missing or malformed Mutation/Receipt proofs, invalid Host statuses and invalid Host dispatch accounting are protocol failures and cannot be softened by a Skill route. A Postcondition may use the latest successful Observation, or a named evidence map such as `evidence={"applied": (applied_result, "work_item.prepared"), "parsed": (parsed_result, "work_item.state")}`. For an evidence map, Runtime resolves each exact CallResult from the current Run and asks Host to verify the requested guarantee; the Check receives the corresponding output values by keyword. Missing, stale, foreign or unverified facts yield `UNKNOWN` before Check evaluation. A successful Observation still advances the observation epoch and invalidates earlier goal passes. A later Operation also invalidates earlier goal passes; a final evidence-map Postcondition can re-establish the declared goal checks against verified outputs from earlier calls in the same Run. A raised Check exception is recorded as `UNKNOWN` (`CHECK_EXCEPTION`); a non-`Verdict` return is an invalid Check result (`INVALID_CHECK_RESULT`), not `UNKNOWN`.
+A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. The default terminal mapping is `FAIL → FAILED` and `UNKNOWN → UNRESOLVED`; a Skill may preserve a source Node's explicit terminal route with `on_fail` / `on_unknown` on Precondition and Postcondition. For an external call, `failure_routes` may map only `NOT_COMMITTED`, `FAILED`, `OUTCOME_UNKNOWN` and `DENIED` to a non-success `RunStatus`. The Runtime derives `NOT_COMMITTED` from the verified Mutation record, not from an author-supplied status string. Unspecified outcomes use the conservative Runtime defaults. Invalid Check bindings, invalid route declarations, missing or malformed Mutation/Receipt proofs, invalid Host statuses and invalid Host dispatch accounting are protocol failures and cannot be softened by a Skill route. A Postcondition may use the latest successful Observation, or a named evidence map such as `evidence={"applied": (applied_result, "transfer.prepared"), "parsed": (parsed_result, "transfer.state")}`. For an evidence map, Runtime resolves each exact CallResult from the current Run and asks Host to verify the requested guarantee; the Check receives the corresponding output values by keyword. Missing, stale, foreign or unverified facts yield `UNKNOWN` before Check evaluation. A successful Observation still advances the observation epoch and invalidates earlier goal passes. A later Operation also invalidates earlier goal passes; a final evidence-map Postcondition can re-establish the declared goal checks against verified outputs from earlier calls in the same Run. A raised Check exception is recorded as `UNKNOWN` (`CHECK_EXCEPTION`); a non-`Verdict` return is an invalid Check result (`INVALID_CHECK_RESULT`), not `UNKNOWN`.
 
 Nodes may use only the stages they need. To return `SUCCEEDED`, every declared `goal_check` must have a current `PASS` from the latest goal-verification phase, and no later Operation or successful Observation may occur before termination. An Operation or successful Observation invalidates earlier goal passes. A Procedure may re-evaluate goals after the final Operation using either the latest Observation or named, Host-verified call evidence from the same Run. `ctx.succeed()` and Procedure termination both enforce this gate. A blocked, failed or uncertain required stage precludes success. Operation success, `COMMITTED` or a Node return value alone cannot satisfy the gate.
 
