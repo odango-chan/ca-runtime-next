@@ -43,7 +43,7 @@ my-skill/
 │   └── lib/         # optional Skill-local helpers
 ├── tests/           # optional; expected for executable Skills
 │   ├── conftest.py
-│   ├── test_transfer.py
+│   ├── test_procedure.py
 │   └── fixtures/
 ├── evals/           # optional LLM/behavioral evaluations
 │   └── ...
@@ -53,7 +53,7 @@ my-skill/
 
 General Agents use `SKILL.md` and its explicitly referenced resources. CA uses the `name` field in `SKILL.md` frontmatter as the Skill ID; it must be present and unique among installed Skills. The three Python entry modules belong to the Skill package convention. A Resolver outside Runtime may load `when.py`; the Host binds the Contract; Runtime executes `procedure.py` only after receiving an already selected and bound Skill. `@procedure`, `@node`, and `@check` are the three core authoring decorators; `@check` is used inside Procedure code and is not a separate entry module. Check functions may live in `procedure.py` or be imported from an optional helper module. The Runtime evaluates them only when passed to `ctx.precondition()` or `ctx.postcondition()`; it does not scan a `checks.py` file or directory. Create `scripts/tools/` or `scripts/lib/` only when needed. `checks.py` is not required and has no special loader convention.
 
-An executable Skill should keep its deterministic tests in its own optional `tests/` directory. Write them as ordinary pytest functions using normal fixtures and parametrization; an optional `@pytest.mark.case_id("FT-001")` marker can retain an existing Case ID. This is a project convention, not a new Skill entry point or Case DSL. Test-only data belongs under `tests/fixtures/`. An optional `evals/` directory is for LLM/behavioral evaluation cases, not deterministic Runtime tests; it is not required for a Skill. Neither directory is loaded, scanned, or imported by Runtime. Run tests externally with pytest; pytest is a development/test dependency, never a Runtime dependency. Runtime's own unit and integration tests stay in the Runtime repository's top-level `tests/`.
+An executable Skill should keep its deterministic tests in its own optional `tests/` directory. Write them as ordinary pytest functions using normal fixtures and parametrization; an optional `@pytest.mark.case_id("EX-001")` marker can retain an existing Case ID. This is a project convention, not a new Skill entry point or Case DSL. Test-only data belongs under `tests/fixtures/`. An optional `evals/` directory is for LLM/behavioral evaluation cases, not deterministic Runtime tests; it is not required for a Skill. Neither directory is loaded, scanned, or imported by Runtime. Run tests externally with pytest; pytest is a development/test dependency, never a Runtime dependency. Runtime's own unit and integration tests stay in the Runtime repository's top-level `tests/`.
 
 Keep `tests/` and `evals/` in the Skill source repository/source package so contributors can reproduce its checks. A production Runtime bundle may omit these development-only directories without changing the Skill's runtime contract. Test code may read its fixtures; Procedure code remains subject to the Runtime trust and Host/Capability boundaries.
 
@@ -66,30 +66,30 @@ Skill selection is outside Runtime. A Host/Resolver validates ingress, evaluates
 ~~~python
 # scripts/procedure.py
 from ca_runtime import Verdict, check, node, procedure
-from demo_owner.capabilities import PREPARE_TRANSFER, READ_TRANSFER
+from demo_owner.capabilities import PREPARE_WORK_ITEM, READ_WORK_ITEM
 
 
 @check
-def ready(file_id):
-    return Verdict.PASS if file_id else Verdict.FAIL
+def ready(item_id):
+    return Verdict.PASS if item_id else Verdict.FAIL
 
 
 @check
-def transfer_is_prepared(state):
+def work_item_is_prepared(state):
     return Verdict.PASS if state.prepared else Verdict.FAIL
 
 
 @node
-def prepare_transfer(ctx):
-    if ctx.precondition(ready, file_id=ctx.input.file_id) is not Verdict.PASS:
+def prepare_work_item(ctx):
+    if ctx.precondition(ready, item_id=ctx.input.item_id) is not Verdict.PASS:
         return ctx.stop()
-    attempted = ctx.operation(PREPARE_TRANSFER, file_id=ctx.input.file_id)
+    attempted = ctx.operation(PREPARE_WORK_ITEM, item_id=ctx.input.item_id)
     if attempted.outcome.status != "OK":
         return ctx.stop()
-    observed = ctx.observe(READ_TRANSFER, file_id=ctx.input.file_id)
+    observed = ctx.observe(READ_WORK_ITEM, item_id=ctx.input.item_id)
     if observed.outcome.status != "OK":
         return ctx.stop()
-    goal = ctx.postcondition(transfer_is_prepared, observation=observed)
+    goal = ctx.postcondition(work_item_is_prepared, observation=observed)
     if goal is Verdict.PASS:
         return ctx.succeed()
     return ctx.stop()
@@ -97,10 +97,10 @@ def prepare_transfer(ctx):
 
 @procedure
 def main(ctx):
-    return prepare_transfer(ctx)
+    return prepare_work_item(ctx)
 ~~~
 
-`@check` is a lightweight marker required by both `ctx.precondition()` and `ctx.postcondition()`. Those APIs reject an unmarked callable, or one marked `@node`/`@procedure`, as `INVALID_CHECK_CALLABLE` and terminate the Run as `FAILED` (exit 1). The three core decorators are mutually exclusive; combining them on one callable fails binding. Calling a `@check` function directly is ordinary Python evaluation and records no Runtime Check Verdict. The marker does not prove purity or create a sandbox. A Check must return `Verdict.PASS`, `Verdict.FAIL`, or `Verdict.UNKNOWN`, never a Boolean. When evaluated through either stage API, if a Check raises, Runtime records `UNKNOWN` (`CHECK_EXCEPTION`) and the Run becomes `UNRESOLVED` (exit 3). If it returns `bool`, `None`, or any other non-`Verdict` value, Runtime records `INVALID_CHECK_RESULT` and the Run becomes `FAILED` (exit 1). `Verdict.FAIL` yields `FAILED` (exit 1); `Verdict.UNKNOWN` yields `UNRESOLVED` (exit 3); only `PASS` continues. This target example assumes `READ_TRANSFER` supplies Host-verified facts about the transfer. For example, passing `plain_function` to `ctx.postcondition(plain_function, observation=observed)` is invalid even if it returns a `Verdict`: the callable lacks the `@check` marker, so the Run fails with `INVALID_CHECK_CALLABLE` (exit 1). See the [stage API and success gate](docs/architecture.md#4-four-execution-stages).
+`@check` is a lightweight marker required by both `ctx.precondition()` and `ctx.postcondition()`. Those APIs reject an unmarked callable, or one marked `@node`/`@procedure`, as `INVALID_CHECK_CALLABLE` and terminate the Run as `FAILED` (exit 1). The three core decorators are mutually exclusive; combining them on one callable fails binding. Calling a `@check` function directly is ordinary Python evaluation and records no Runtime Check Verdict. The marker does not prove purity or create a sandbox. A Check must return `Verdict.PASS`, `Verdict.FAIL`, or `Verdict.UNKNOWN`, never a Boolean. When evaluated through either stage API, if a Check raises, Runtime records `UNKNOWN` (`CHECK_EXCEPTION`) and the Run becomes `UNRESOLVED` (exit 3). If it returns `bool`, `None`, or any other non-`Verdict` value, Runtime records `INVALID_CHECK_RESULT` and the Run becomes `FAILED` (exit 1). `Verdict.FAIL` yields `FAILED` (exit 1); `Verdict.UNKNOWN` yields `UNRESOLVED` (exit 3); only `PASS` continues. This target example assumes `READ_WORK_ITEM` supplies Host-verified facts about the work item. For example, passing `plain_function` to `ctx.postcondition(plain_function, observation=observed)` is invalid even if it returns a `Verdict`: the callable lacks the `@check` marker, so the Run fails with `INVALID_CHECK_CALLABLE` (exit 1). See the [stage API and success gate](docs/architecture.md#4-four-execution-stages).
 
 ## Runtime boundaries
 
@@ -133,7 +133,7 @@ Not every Node needs all four stages. Every successful Host-verified Observation
 The intended direct Runtime command is:
 
 ~~~bash
-ca run ./skills/file-transfer --input request.json [--retry-of-receipt <receipt-ref>]
+ca run ./skills/sample-work-item --input request.json [--retry-of-receipt <receipt-ref>]
 ~~~
 
 This CLI is a target interface and is not implemented. It assumes a caller has already selected the Skill and validated the request. Skill discovery and `when.py` evaluation are external to Runtime.
