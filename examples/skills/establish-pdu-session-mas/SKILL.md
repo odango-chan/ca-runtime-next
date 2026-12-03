@@ -20,6 +20,37 @@ This package ports the real 13-occurrence MAS Create Procedure. It does not repl
 
 The historical Create run completed 13 Owner occurrences. Its evidence does not qualify this Python port or establish Production Admission. The original run had `commit_proof=ABSENT` for MAS mutations; the published Owner v1alpha4 receipt/commit contract must be verified by the actual Host/Provider integration.
 
+## Goal and business invariants
+
+**Goal:** `pdu_session.initial_request_fulfilled`.
+
+### Admission and identity
+
+- This Skill handles only an authenticated, admitted initial UE-requested `CreateSMContext` occurrence for the fixed IPv4 / SSC1 / local-pool profile.
+- The Host owns ingress authentication, exact SUPI / PSI / lifecycle correlation, duplicate suppression and the original Invocation identity. SUPI is supplied through trusted `Invocation.subject`; it is never inferred from the request body.
+- Do not add a second AMF-registration query or a `CM CONNECTED` gate. The first `SC.VALIDATE_SUBSCRIPTION` call may materialize an SMF session shell, so shell presence or a separate session-absence check is not proof that establishment already succeeded.
+
+### Policy-first ordering and profile limits
+
+- Preserve the source order: subscription validation → fixed secondary-auth disposition → SM Context → UECM registration → initial PCF policy → UPF anchor decision → address allocation → update the same policy association → charging step → N4 establishment → UE / access-network signaling → N4 modification → local event marker.
+- Initial policy creation precedes anchor selection and address allocation. The later policy update must remain bound to the same association and the same session occurrence; the Owner resolves the actual allocated address internally.
+- `SAA.SECONDARY_AUTH` is deliberately fixed to `required="0"`. Auth-required profiles are outside this Skill's scope and must not be silently accepted.
+- `SC.REGISTER_UECM` occurs before PCF / N4 in this MAS plan. This is a deliberate MAS ordering deviation, not a claim that the sequence is the normative 3GPP procedure.
+- `allocator="LOCAL_POOL"` is fixed. The optional `IAM.CONFIRM_ADDRESS` path is not part of this profile.
+
+### Owner output meanings
+
+- `up_anchor` and `ue_addr` are `"1"` / `"0"` readiness or allocation markers, not a UPF identity or the UE's actual IP address. Do not treat either marker as a resource identifier or substitute it for the actual address.
+- `n4_seid` is the single UPF SEID exposed by this Owner path; it is not an SMF / UPF SEID pair.
+- The source contract does not define `stateRef`; do not invent one or derive private resource identities from these marker fields.
+- `CA.CREATE_CHARGING` currently completes a source-plan step with `charging_ref="1"` / `NOT_IMPL_skip`; it does not prove that a charging reservation exists. `SE.EMIT_EVENTS` records a local MAS event, not a 3GPP SM Context Status Notify.
+
+### Host continuation and resource responsibility
+
+- `SSM.SIGNAL_UE_AN` may remain pending for the access-network result. The Host correlates the later `UpdateSMContext` result to that exact pending Owner occurrence and resumes the same Run; it must not create a second Skill Invocation or start a competing workflow.
+- The Host also owns the paired step-17 service response, resource responsibility, late-result handling and exact-original mutation reconciliation. The Skill does not add a separate Wait / Poll node or an authored compensation-and-replan path.
+- After a mutation may have been submitted, preserve its original Receipt and let the Host / Owner reconcile that exact mutation. Never infer `NOT_COMMITTED` from a timeout and never automatically retry or replan an uncertain mutation.
+
 ## Runtime binding
 
 The Host must:

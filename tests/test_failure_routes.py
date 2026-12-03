@@ -336,6 +336,39 @@ def test_prior_not_committed_receipt_uses_not_committed_route():
     assert result.actions_used == 0
 
 
+
+def test_uncertain_prior_mutation_dedupe_is_pre_dispatch_and_refunds_budget():
+    for reason in ("MUTATION_PENDING", "MUTATION_OUTCOME_UNKNOWN"):
+        prior = MutationRecord(
+            CommitState.OUTCOME_UNKNOWN,
+            Receipt(
+                f"prior-{reason.lower()}",
+                "previous-invocation",
+                1,
+                "test.owner",
+                "test.mutate",
+            ),
+        )
+        host = RouteHost(
+            HostResult(
+                CallStatus.OUTCOME_UNKNOWN,
+                reason=reason,
+                prior_mutation=prior,
+                dispatched=False,
+            )
+        )
+        result = execute(
+            host,
+            mutate_with_not_committed_route,
+            capabilities=(MUTATE,),
+        )
+
+        assert result.outcome.status is RunStatus.UNRESOLVED
+        assert result.outcome.reason == reason
+        assert result.outcome.mutations == ()
+        assert result.outcome.prior_mutation == prior
+        assert result.actions_used == 0
+        assert len(host.calls) == 1
 def test_precondition_failure_route_is_preserved():
     host = RouteHost(HostResult(CallStatus.FAILED))
     result = execute(host, precondition_with_route)
