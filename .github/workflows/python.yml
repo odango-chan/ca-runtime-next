@@ -26,6 +26,5 @@ jobs:
           python-version-file: .python-version
       - run: uv sync --locked
       - run: uv run --no-sync ruff check .
-      - run: uv run --no-sync ruff format --diff tests/test_evidence_and_receipts.py
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pytest

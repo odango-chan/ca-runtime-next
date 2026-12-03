@@ -450,9 +450,7 @@ def test_retry_guard_rejects_inconsistent_status_or_state(status, state, reason)
 def test_original_receipt_cannot_prove_a_current_mutation():
     class OldReceiptHost(GuardHost):
         def invoke(self, current_invocation, capability, call_id, arguments):
-            result = super().invoke(
-                current_invocation, capability, call_id, arguments
-            )
+            result = super().invoke(current_invocation, capability, call_id, arguments)
             if capability is MUTATE:
                 return HostResult(
                     CallStatus.OK,
@@ -486,9 +484,7 @@ def test_original_receipt_cannot_prove_a_current_mutation():
 def test_conflicting_guard_reply_keeps_current_proof_but_stops():
     class ConflictingHost(GuardHost):
         def invoke(self, current_invocation, capability, call_id, arguments):
-            result = super().invoke(
-                current_invocation, capability, call_id, arguments
-            )
+            result = super().invoke(current_invocation, capability, call_id, arguments)
             if capability is MUTATE:
                 receipt = Receipt(
                     "current-receipt",
