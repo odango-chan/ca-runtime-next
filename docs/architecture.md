@@ -69,6 +69,13 @@ CONTRACT = SkillContract(
 
 The example package names illustrate intended imports. A canonical Capability is an immutable reference exported by its installed Owner/Provider package. The Host binds each trusted export to exactly one Callable and rejects a second Capability for that same Callable. It checks object identity against that export, including when a Procedure uses the reference. Identity, Callable ID, argument/result schemas, mutation classification, Outcome, Evidence and Receipt contracts belong to the Owner/Provider. A Skill cannot declare substitute objects, string IDs, duplicate Capability contracts or internal Nodes as dependencies. There is no separate Capability Catalog.
 
+A Procedure may obtain one of its already-bound canonical references with
+`ctx.capability(capability_id)`. This is a lookup only within the current
+SkillContract; it is not package discovery, a global Catalog query, or a way
+to obtain undeclared capabilities. An unknown or ambiguous ID blocks the Run
+with `UNDECLARED_CAPABILITY`. The returned object is still checked by
+`ctx.operation()` / `ctx.observe()` against the exact bound object identity.
+
 ### 2.3 Procedure, Nodes and exceptions
 
 The Procedure module must register exactly one module-level `@procedure` entry `(ctx: ExecutionContext) -> ExecutionOutcome`. Missing or multiple entries and duplicate Node registrations fail binding. Only module-level functions in the Procedure module may register as `@node`. A function decorated with `@check` is a Check callable, not a Node or Procedure entry; it accepts explicit facts and returns a `Verdict`. Check functions may be defined in `procedure.py` or imported from an optional helper module. Ordinary helper functions remain available for pure computation. Node calls can repeat in bounded loops or call another registered Node. Recursive activation of a Node already on the call stack is rejected.

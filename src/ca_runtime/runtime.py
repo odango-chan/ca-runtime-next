@@ -134,6 +134,18 @@ class ExecutionContext:
     def subject(self):
         return self._invocation.subject
 
+    def capability(self, capability_id: str) -> Capability:
+        """Resolve one canonical Capability already bound to this Skill."""
+        matches = [
+            item
+            for item in self._contract.capabilities
+            if item.capability_id == capability_id
+        ]
+        if len(matches) != 1:
+            self._block(RunStatus.FAILED, "UNDECLARED_CAPABILITY")
+            raise RuntimeError("UNDECLARED_CAPABILITY")
+        return matches[0]
+
     def _block(self, status: RunStatus, reason: str):
         if (
             self._blocker is None
@@ -516,6 +528,10 @@ def run_procedure(
         contract.capabilities
     ):
         raise ValueError("BINDING_ERROR: duplicate Callable")
+    if len({capability.capability_id for capability in contract.capabilities}) != len(
+        contract.capabilities
+    ):
+        raise ValueError("BINDING_ERROR: duplicate Capability")
     if any(
         not any(capability is canonical for canonical in installed_capabilities)
         for capability in contract.capabilities

@@ -120,6 +120,10 @@ def main(ctx):
 
 Procedure calls travel through ExecutionContext, HostPort and then Provider/Owner. A Skill declares which Capability objects it requires. It does not redefine Provider-owned Capability contracts. Skill-local Tools remain distinct from shared Capabilities; **every external side effect** initiated by Skill code must be represented by a declared Capability and go through the Host/Capability boundary. Host applies authorization, ownership, Evidence and Receipt rules as applicable; Skill code has no direct network, filesystem or subprocess escape hatch.
 
+A bound Procedure resolves a declared canonical reference with
+`ctx.capability("owner.capability.id")`; the resolver is scoped to that
+SkillContract and cannot discover or grant additional capabilities.
+
 ## Core semantic requirements
 
 The prototype enforces these execution rules:
