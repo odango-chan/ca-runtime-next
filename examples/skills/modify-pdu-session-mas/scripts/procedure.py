@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 
-from ca_runtime import CallStatus, Verdict, check, node, procedure
+from ca_runtime import CallStatus, RunStatus, Verdict, check, node, procedure
 
 PARSE_N1 = "mas.ssm.n1.modify.parse"
 MODIFY_QOS_DELTA = "mas.upn.up.qos.delta"
@@ -78,6 +78,10 @@ def parse_n1(ctx):
     # Invocation context. It is never a Skill request field or argument.
     result = ctx.observe(
         ctx.capability(PARSE_N1),
+        failure_routes={
+            "FAILED": RunStatus.FAILED,
+            "DENIED": RunStatus.FAILED,
+        },
         ue_identity=ctx.subject.supi,
         psi=ctx.input.pduSessionId,
         parse_n1="1",
@@ -89,6 +93,8 @@ def parse_n1(ctx):
             n1_modify_parsed,
             evidence={"result": (result, "ssm.n1-modify-parsed")},
             goal=False,
+            on_fail=RunStatus.SAFE_STOPPED,
+            on_unknown=RunStatus.SAFE_STOPPED,
         )
         is not Verdict.PASS
     ):
@@ -100,6 +106,12 @@ def parse_n1(ctx):
 def apply_qos_delta(ctx, parsed):
     result = ctx.operation(
         ctx.capability(MODIFY_QOS_DELTA),
+        failure_routes={
+            "NOT_COMMITTED": RunStatus.FAILED,
+            "FAILED": RunStatus.FAILED,
+            "DENIED": RunStatus.FAILED,
+            "OUTCOME_UNKNOWN": RunStatus.SAFE_STOPPED,
+        },
         ue_identity=ctx.subject.supi,
         psi=ctx.input.pduSessionId,
         qos_flows_delta="1",
@@ -120,6 +132,8 @@ def apply_qos_delta(ctx, parsed):
                 "parsed": (parsed, "ssm.n1-modify-parsed"),
             },
             goal=False,
+            on_fail=RunStatus.SAFE_STOPPED,
+            on_unknown=RunStatus.SAFE_STOPPED,
         )
         is not Verdict.PASS
     ):
@@ -134,6 +148,8 @@ def verify_modify_completion(ctx, parsed, applied):
             n1_modify_parsed,
             evidence={"result": (parsed, "ssm.n1-modify-parsed")},
             goal=True,
+            on_fail=RunStatus.SAFE_STOPPED,
+            on_unknown=RunStatus.SAFE_STOPPED,
         )
         is not Verdict.PASS
     ):
