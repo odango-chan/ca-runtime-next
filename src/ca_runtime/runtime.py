@@ -7,7 +7,7 @@ from functools import wraps
 
 from .model import (
     CallResult, CallStatus, Capability, Check, CommitState, EvidenceRef,
-    ExecutionOutcome, HostPort, Invocation, MutationRecord, RunStatus,
+    ExecutionOutcome, HostPort, HostResult, Invocation, MutationRecord, Receipt, RunStatus,
     SkillContract, Verdict,
 )
 
@@ -163,8 +163,9 @@ class ExecutionContext:
         try:
             reply = self._host.invoke(self._invocation, capability, call_id, arguments)
         except Exception:
-            # Once invoke has crossed the Host boundary, an unclassified
-            # mutation error may have occurred after submission.
+            reply = None
+        if not isinstance(reply, HostResult):
+            # A missing or malformed reply can follow a submitted mutation.
             if capability.mutation:
                 self._mutations.append(MutationRecord(CommitState.OUTCOME_UNKNOWN, None))
                 self._block(RunStatus.UNRESOLVED, "HOST_DISPATCH_UNCERTAIN")
@@ -195,7 +196,7 @@ class ExecutionContext:
             return status, reason
         receipt = mutation.receipt if isinstance(mutation, MutationRecord) else None
         if (
-            not receipt
+            not isinstance(receipt, Receipt)
             or not receipt.ref
             or receipt.invocation_id != self._invocation.id
             or receipt.call_id != call_id
@@ -299,7 +300,18 @@ class ExecutionContext:
         self._issued.append((result, self._revision))
         return result
 
+    def _goal_failure_reason(self) -> str | None:
+        if all(goal in self._goal_passes for goal in self._contract.goal_checks):
+            return None
+        if self._had_goal_pass and not self._goal_passes:
+            return "STALE_GOAL_CHECK"
+        return "INCOMPLETE_GOAL_CHECKS"
+
     def succeed(self):
+        if self._blocker is not None:
+            return self.stop()
+        if reason := self._goal_failure_reason():
+            return self.fail(reason)
         return self._issue(RunStatus.SUCCEEDED)
 
     def fail(self, reason: str):
@@ -325,8 +337,7 @@ class ExecutionContext:
                 outcome = self._outcome(RunStatus.FAILED, "INVALID_PROCEDURE_RETURN")
             elif issued_revision != self._revision:
                 outcome = self._outcome(RunStatus.FAILED, "STALE_GOAL_CHECK")
-            elif not all(goal in self._goal_passes for goal in self._contract.goal_checks):
-                reason = "STALE_GOAL_CHECK" if self._had_goal_pass and not self._goal_passes else "INCOMPLETE_GOAL_CHECKS"
+            elif reason := self._goal_failure_reason():
                 outcome = self._outcome(RunStatus.FAILED, reason)
             else:
                 outcome = self._outcome(RunStatus.SUCCEEDED)

@@ -276,3 +276,47 @@ def test_pfcp_partial_completion_preserves_original_unknown_receipt():
     assert mutation.state is CommitState.OUTCOME_UNKNOWN
     assert mutation.receipt.ref == "original-receipt"
     assert len(result.checks) == 2
+
+
+def test_malformed_mutation_reply_keeps_submission_unresolved():
+    class MalformedHost(TestHost):
+        def invoke(self, invocation, capability, call_id, arguments):
+            reply = super().invoke(invocation, capability, call_id, arguments)
+            return None if capability is APPLY else reply
+
+    host = MalformedHost()
+    report = run(host)
+    assert report.outcome.status is RunStatus.UNRESOLVED
+    assert report.outcome.reason == "HOST_DISPATCH_UNCERTAIN"
+    assert report.outcome.mutations == (MutationRecord(CommitState.OUTCOME_UNKNOWN, None),)
+    assert [capability for capability, _ in host.calls] == [DECODE, APPLY]
+
+
+def test_malformed_receipt_keeps_submission_unresolved():
+    class MalformedReceiptHost(TestHost):
+        def invoke(self, invocation, capability, call_id, arguments):
+            reply = super().invoke(invocation, capability, call_id, arguments)
+            if capability is APPLY:
+                return replace(reply, mutation=MutationRecord(CommitState.COMMITTED, {}))
+            return reply
+
+    report = run(MalformedReceiptHost())
+    assert report.outcome.status is RunStatus.UNRESOLVED
+    assert report.outcome.reason == "MUTATION_PROOF_UNAVAILABLE"
+    assert report.outcome.mutations == (MutationRecord(CommitState.OUTCOME_UNKNOWN, None),)
+
+
+def test_succeed_rejects_incomplete_goal_before_returning_outcome():
+    @procedure
+    def premature_success(ctx):
+        result = ctx.succeed()
+        assert result.status is RunStatus.FAILED
+        assert result.reason == "INCOMPLETE_GOAL_CHECKS"
+        ctx.operation(APPLY)
+        return result
+
+    host = TestHost()
+    report = run(host, premature_success)
+    assert report.outcome.status is RunStatus.FAILED
+    assert report.outcome.reason == "INCOMPLETE_GOAL_CHECKS"
+    assert host.calls == []
