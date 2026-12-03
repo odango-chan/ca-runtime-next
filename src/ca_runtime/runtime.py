@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import wraps
 
 from .model import (
@@ -48,6 +48,8 @@ class RunResult:
     outcome: ExecutionOutcome
     checks: tuple[CheckRecord, ...]
     nodes: tuple[NodeRecord, ...]
+    actions_used: int
+    action_budget: int
 
 
 @dataclass(frozen=True)
@@ -109,8 +111,20 @@ def node(function):
 
 class ExecutionContext:
     def __init__(self, host: HostPort, invocation: Invocation, contract: SkillContract):
+        host_budget = invocation.action_budget
+        skill_budget = contract.max_actions
+        if type(host_budget) is not int or host_budget <= 0:
+            raise ValueError("BINDING_ERROR: invalid Host action budget")
+        if skill_budget is not None and (
+            type(skill_budget) is not int or skill_budget <= 0
+        ):
+            raise ValueError("BINDING_ERROR: invalid Skill max_actions")
+        self._action_budget = min(host_budget, skill_budget or host_budget)
+        self._actions_used = 0
         self._host = host
-        self._invocation = invocation
+        # HostPort receives the effective min(Host, Skill) budget, so its
+        # internal Reconcile READs share the same ceiling.
+        self._invocation = replace(invocation, action_budget=self._action_budget)
         self._contract = contract
         self._calls: dict[CallResult, _Call] = {}
         self._latest_observation: CallResult | None = None
@@ -182,17 +196,24 @@ class ExecutionContext:
         if capability.mutation == observation:
             self._block(RunStatus.FAILED, "INVALID_CAPABILITY_STAGE")
             return CallResult(CallStatus.FAILED, None)
+        if self._actions_used >= self._action_budget:
+            self._block(RunStatus.FAILED, "ACTION_BUDGET_EXCEEDED")
+            return CallResult(CallStatus.FAILED, None)
         if not observation:
             self._advance()
             self._latest_observation = None
 
         call_id = len(self._calls) + 1
+        # Reserve one Skill-originated action. A Host may refund it only when
+        # it explicitly confirms that the request was rejected before dispatch.
+        self._actions_used += 1
         try:
             reply = self._host.invoke(self._invocation, capability, call_id, arguments)
         except Exception:
             reply = None
         if not isinstance(reply, HostResult):
-            # A missing or malformed reply can follow a submitted mutation.
+            # Dispatch is uncertain after an exception or malformed response;
+            # keep the reservation and fail closed.
             if capability.mutation:
                 self._mutations.append(
                     MutationRecord(CommitState.OUTCOME_UNKNOWN, None)
@@ -211,6 +232,18 @@ class ExecutionContext:
             )
         elif reply.prior_mutation is not None:
             status, reason = CallStatus.FAILED, "INVALID_PRIOR_MUTATION"
+
+        if reply.dispatched is False:
+            if reply.mutation is not None or (
+                capability.mutation and status is CallStatus.OK
+            ):
+                self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
+                return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
+            self._actions_used -= 1
+        elif reply.dispatched is not None and type(reply.dispatched) is not bool:
+            self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
+            return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
+
         if status is not CallStatus.OK:
             self._block(_CALL_FAILURE[status], reason or status.value)
             return CallResult(status, None)
@@ -481,7 +514,10 @@ class ExecutionContext:
                 outcome = self._outcome(RunStatus.FAILED, reason)
             else:
                 outcome = self._outcome(RunStatus.SUCCEEDED)
-        return RunResult(outcome, tuple(self._checks), tuple(self._nodes))
+        return RunResult(
+            outcome, tuple(self._checks), tuple(self._nodes),
+            self._actions_used, self._action_budget
+        )
 
 
 def run_procedure(
@@ -495,6 +531,12 @@ def run_procedure(
     """Run an already selected Skill against a Host-validated Invocation."""
     if getattr(entry, "_ca_kind", None) != "procedure":
         raise ValueError("BINDING_ERROR: invalid Procedure")
+    if type(invocation.action_budget) is not int or invocation.action_budget <= 0:
+        raise ValueError("BINDING_ERROR: invalid Host action budget")
+    if contract.max_actions is not None and (
+        type(contract.max_actions) is not int or contract.max_actions <= 0
+    ):
+        raise ValueError("BINDING_ERROR: invalid Skill max_actions")
     if (
         invocation.event_type != contract.event_type
         or (contract.request_schema is None and invocation.request is not None)
