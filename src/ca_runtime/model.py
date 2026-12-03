@@ -51,6 +51,7 @@ class Invocation:
     event_type: str
     request: object
     subject: Subject
+    action_budget: int
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,8 @@ class HostResult:
     mutation: MutationRecord | None = None
     reason: str | None = None
     prior_mutation: MutationRecord | None = None
+    # False means pre-dispatch rejection; None is counted conservatively.
+    dispatched: bool | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -117,6 +120,7 @@ class SkillContract:
     request_schema: type | None
     capabilities: tuple[Capability, ...]
     goal_checks: tuple[Check, ...]
+    max_actions: int | None = None
 
 
 class HostPort(Protocol):
