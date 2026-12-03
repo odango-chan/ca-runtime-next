@@ -11,11 +11,11 @@ This package ports the real 13-occurrence MAS Create Procedure. It does not repl
 
 ## Source and contract provenance
 
-- Development E2E source: `odango-chan/ca-skills@494b05f`, PR #84.
-- The pinned E2E source tree is also represented by the earlier syntax experiment's `521bc6c` reference.
-- Published Owner package: `urn:openamsm:mas:tool-contracts` v1alpha4.
-- Owner identity: `openamsm.smf.mas`.
-- Current Owner-linked source: `odango-chan/ca-skills@main`; PR #85's released Compiler verification is static evidence, not a rerun of the Python Skill or live E2E.
+- **Python port source snapshot:** `odango-chan/ca-skills@8f5679afe4bc434333ec6e028f7bf7f06b199c1b` (Owner-linked main snapshot).
+- **Historical Development E2E source:** `odango-chan/ca-skills@494b05f`, PR #84; this is the source used by the 2026-11-23 run, not the exact source snapshot ported here.
+- Published Owner package: `urn:openamsm:mas:tool-contracts` v1alpha4; Owner identity: `openamsm.smf.mas`.
+- Between the E2E pin and the port snapshot, the public package identity and Predicate Schema IDs were relinked to Owner v1alpha4, and explicit `NOT_COMMITTED` routes were added to the Operation nodes. The request Schemas are byte-identical; the Create/Modify business node order, arguments and Predicate expressions are otherwise unchanged.
+- `ca-skills` PR #85 statically verified the Owner-linked source with released `skillc v2.0.2`; that is static Compiler evidence only, not a live E2E of this Python port.
 - Historical real Development E2E: [Scheme C final Create → Modify → Release](https://github.com/odango-chan/ca-agent-demo/tree/main/artifacts/reviews/20261123-scheme-c-final).
 
 The historical Create run completed 13 Owner occurrences. Its evidence does not qualify this Python port or establish Production Admission. The original run had `commit_proof=ABSENT` for MAS mutations; the published Owner v1alpha4 receipt/commit contract must be verified by the actual Host/Provider integration.
