@@ -336,7 +336,6 @@ def test_prior_not_committed_receipt_uses_not_committed_route():
     assert result.actions_used == 0
 
 
-
 def test_uncertain_prior_mutation_dedupe_is_pre_dispatch_and_refunds_budget():
     for reason in ("MUTATION_PENDING", "MUTATION_OUTCOME_UNKNOWN"):
         prior = MutationRecord(
