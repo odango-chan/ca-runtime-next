@@ -194,7 +194,13 @@ def test_not_committed_route_uses_owner_commit_proof_state():
 def test_prior_not_committed_receipt_uses_not_committed_route():
     prior = MutationRecord(
         CommitState.NOT_COMMITTED,
-        Receipt("prior-not-committed", "previous-invocation", 1, "test.owner", "test.mutate"),
+        Receipt(
+            "prior-not-committed",
+            "previous-invocation",
+            1,
+            "test.owner",
+            "test.mutate",
+        ),
     )
     host = RouteHost(
         HostResult(
