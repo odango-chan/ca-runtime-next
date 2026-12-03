@@ -23,8 +23,7 @@ def modify_request_admitted(supi, pduSessionId, entryKind):
         Verdict.PASS
         if supi != ""
         and 1 <= pduSessionId <= 15
-        and entryKind
-        in ("UE_INITIATED", "AMF_INITIATED", "NETWORK_TRIGGERED")
+        and entryKind in ("UE_INITIATED", "AMF_INITIATED", "NETWORK_TRIGGERED")
         else Verdict.FAIL
     )
 
