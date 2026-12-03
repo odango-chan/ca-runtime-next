@@ -368,6 +368,8 @@ def test_uncertain_prior_mutation_dedupe_is_pre_dispatch_and_refunds_budget():
         assert result.outcome.prior_mutation == prior
         assert result.actions_used == 0
         assert len(host.calls) == 1
+
+
 def test_precondition_failure_route_is_preserved():
     host = RouteHost(HostResult(CallStatus.FAILED))
     result = execute(host, precondition_with_route)
