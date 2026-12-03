@@ -191,17 +191,67 @@ class ExecutionContext:
         finally:
             self._active_node = record.parent_index
 
-    def precondition(self, predicate: Check, **arguments) -> Verdict | None:
-        return self._evaluate("PRECONDITION", predicate, (), arguments)
+    def _validate_verdict_routes(self, on_fail, on_unknown):
+        for route in (on_fail, on_unknown):
+            if route is not None and (
+                not isinstance(route, RunStatus) or route is RunStatus.SUCCEEDED
+            ):
+                self._block(RunStatus.FAILED, "INVALID_CHECK_FAILURE_ROUTE")
+                return False
+        return True
 
-    def observe(self, capability: Capability, **arguments) -> CallResult:
-        return self._call(capability, arguments, observation=True)
+    def precondition(
+        self, predicate: Check, *, on_fail=None, on_unknown=None, **arguments
+    ) -> Verdict | None:
+        if not self._validate_verdict_routes(on_fail, on_unknown):
+            return None
+        return self._evaluate(
+            "PRECONDITION",
+            predicate,
+            (),
+            arguments,
+            on_fail=on_fail,
+            on_unknown=on_unknown,
+        )
 
-    def operation(self, capability: Capability, **arguments) -> CallResult:
-        return self._call(capability, arguments, observation=False)
+    def observe(self, capability: Capability, *, failure_routes=None, **arguments):
+        return self._call(
+            capability, arguments, observation=True, failure_routes=failure_routes
+        )
 
-    def _call(self, capability, arguments, *, observation):
+    def operation(self, capability: Capability, *, failure_routes=None, **arguments):
+        return self._call(
+            capability, arguments, observation=False, failure_routes=failure_routes
+        )
+
+    def _validated_call_failure_routes(self, routes):
+        if routes is None:
+            return {}
+        valid_keys = {"NOT_COMMITTED", "FAILED", "OUTCOME_UNKNOWN", "DENIED"}
+        if not isinstance(routes, Mapping) or any(
+            key not in valid_keys
+            or not isinstance(value, RunStatus)
+            or value is RunStatus.SUCCEEDED
+            for key, value in routes.items()
+        ):
+            self._block(RunStatus.FAILED, "INVALID_CALL_FAILURE_ROUTES")
+            return None
+        return dict(routes)
+
+    def _call_failure_key(self, status, mutations):
+        if status is CallStatus.DENIED:
+            return "DENIED"
+        if status is CallStatus.OUTCOME_UNKNOWN:
+            return "OUTCOME_UNKNOWN"
+        if any(item.state is CommitState.NOT_COMMITTED for item in mutations):
+            return "NOT_COMMITTED"
+        return "FAILED"
+
+    def _call(self, capability, arguments, *, observation, failure_routes=None):
         if self._closed or self._blocker:
+            return CallResult(CallStatus.FAILED, None)
+        routes = self._validated_call_failure_routes(failure_routes)
+        if routes is None:
             return CallResult(CallStatus.FAILED, None)
         if not any(capability is allowed for allowed in self._contract.capabilities):
             self._block(RunStatus.FAILED, "UNDECLARED_CAPABILITY")
@@ -217,6 +267,7 @@ class ExecutionContext:
             self._latest_observation = None
 
         call_id = len(self._calls) + 1
+        mutation_count_before = len(self._mutations)
         # Reserve one Skill-originated action. A Host may refund it only when
         # it explicitly confirms that the request was rejected before dispatch.
         self._actions_used += 1
@@ -231,10 +282,13 @@ class ExecutionContext:
                 self._mutations.append(
                     MutationRecord(CommitState.OUTCOME_UNKNOWN, None)
                 )
-                self._block(RunStatus.UNRESOLVED, "HOST_DISPATCH_UNCERTAIN")
-                return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
-            self._block(RunStatus.FAILED, "HOST_READ_FAILED")
-            return CallResult(CallStatus.FAILED, None)
+                key, default_status = "OUTCOME_UNKNOWN", RunStatus.UNRESOLVED
+                reason, call_status = "HOST_DISPATCH_UNCERTAIN", CallStatus.OUTCOME_UNKNOWN
+            else:
+                key, default_status = "FAILED", RunStatus.FAILED
+                reason, call_status = "HOST_READ_FAILED", CallStatus.FAILED
+            self._block(routes.get(key, default_status), reason)
+            return CallResult(call_status, None)
 
         status, reason = reply.status, reply.reason
         if not isinstance(status, CallStatus):
@@ -247,8 +301,10 @@ class ExecutionContext:
             status, reason = CallStatus.FAILED, "INVALID_PRIOR_MUTATION"
 
         if reply.dispatched is False:
-            if reply.mutation is not None or (
-                capability.mutation and status is CallStatus.OK
+            if (
+                reply.mutation is not None
+                or status in (CallStatus.OK, CallStatus.OUTCOME_UNKNOWN)
+                or reply.evidence
             ):
                 self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
                 return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
@@ -258,7 +314,9 @@ class ExecutionContext:
             return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
 
         if status is not CallStatus.OK:
-            self._block(_CALL_FAILURE[status], reason or status.value)
+            new_mutations = self._mutations[mutation_count_before:]
+            key = self._call_failure_key(status, new_mutations)
+            self._block(routes.get(key, _CALL_FAILURE[status]), reason or status.value)
             return CallResult(status, None)
 
         snapshot = deepcopy(reply.output)
@@ -349,8 +407,12 @@ class ExecutionContext:
         observation: CallResult | None = None,
         evidence: Mapping[str, _Binding] | None = None,
         goal: bool = True,
+        on_fail=None,
+        on_unknown=None,
     ) -> Verdict | None:
         if self._closed or self._blocker:
+            return None
+        if not self._validate_verdict_routes(on_fail, on_unknown):
             return None
         if (observation is None) == (evidence is None) or (
             evidence is not None and not evidence
@@ -379,6 +441,7 @@ class ExecutionContext:
                     Verdict.UNKNOWN,
                     (),
                     "OBSERVATION_UNAVAILABLE",
+                    on_unknown=on_unknown,
                 )
             refs = tuple(self._verify_ref(record, item) for item in record.evidence)
             if not refs or any(ref is None for ref in refs):
@@ -388,9 +451,16 @@ class ExecutionContext:
                     Verdict.UNKNOWN,
                     (),
                     "EVIDENCE_UNAVAILABLE",
+                    on_unknown=on_unknown,
                 )
             verdict = self._evaluate(
-                "POSTCONDITION", predicate, (deepcopy(record.output),), {}, refs
+                "POSTCONDITION",
+                predicate,
+                (deepcopy(record.output),),
+                {},
+                refs,
+                on_fail=on_fail,
+                on_unknown=on_unknown,
             )
         else:
             arguments, refs = {}, []
@@ -404,11 +474,18 @@ class ExecutionContext:
                         Verdict.UNKNOWN,
                         tuple(refs),
                         "EVIDENCE_UNAVAILABLE",
+                        on_unknown=on_unknown,
                     )
                 arguments[name] = deepcopy(record.output)
                 refs.append(ref)
             verdict = self._evaluate(
-                "POSTCONDITION", predicate, (), arguments, tuple(refs)
+                "POSTCONDITION",
+                predicate,
+                (),
+                arguments,
+                tuple(refs),
+                on_fail=on_fail,
+                on_unknown=on_unknown,
             )
         if goal and verdict is Verdict.PASS:
             self._had_goal_pass = True
@@ -441,7 +518,9 @@ class ExecutionContext:
             return None
         return ref.ref if verified is True else None
 
-    def _evaluate(self, stage, predicate, args, kwargs, refs=()):
+    def _evaluate(
+        self, stage, predicate, args, kwargs, refs=(), *, on_fail=None, on_unknown=None
+    ):
         if self._closed or self._blocker:
             return None
         if getattr(predicate, "_ca_kind", None) != "check":
@@ -450,17 +529,23 @@ class ExecutionContext:
             verdict = predicate(*args, **kwargs)
         except Exception:
             return self._record(
-                stage, predicate, Verdict.UNKNOWN, refs, "CHECK_EXCEPTION"
+                stage, predicate, Verdict.UNKNOWN, refs, "CHECK_EXCEPTION",
+                on_unknown=on_unknown
             )
         if not isinstance(verdict, Verdict):
             return self._record(stage, predicate, None, refs, "INVALID_CHECK_RESULT")
-        return self._record(stage, predicate, verdict, refs)
+        return self._record(
+            stage, predicate, verdict, refs,
+            on_fail=on_fail, on_unknown=on_unknown
+        )
 
-    def _record(self, stage, predicate, verdict, refs, reason=None):
+    def _record(
+        self, stage, predicate, verdict, refs, reason=None, *, on_fail=None, on_unknown=None
+    ):
         if verdict is Verdict.UNKNOWN:
-            self._block(RunStatus.UNRESOLVED, reason or "CHECK_UNKNOWN")
+            self._block(on_unknown or RunStatus.UNRESOLVED, reason or "CHECK_UNKNOWN")
         elif verdict is not Verdict.PASS:
-            self._block(RunStatus.FAILED, reason or "CHECK_FAILED")
+            self._block(on_fail or RunStatus.FAILED, reason or "CHECK_FAILED")
         self._checks.append(
             CheckRecord(
                 stage,
