@@ -107,13 +107,24 @@ The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owne
 
 ~~~python
 class HostPort(Protocol):
-    def authorize(self, invocation: Invocation, capability: Capability,
-                  args: Mapping) -> Authorization | None: ...
-    def invoke(self, authorization: Authorization) -> CallResult: ...
-    def verify_evidence(self, invocation: Invocation, evidence: Evidence,
-                        expected: EvidenceScope) -> bool: ...
-    def reconcile(self, invocation: Invocation, receipt: Receipt) -> CommitState: ...
+    def invoke(
+        self,
+        invocation: Invocation,
+        capability: Capability,
+        call_id: int,
+        arguments: Mapping[str, object],
+    ) -> HostResult: ...
+
+    def verify_evidence(
+        self,
+        invocation: Invocation,
+        capability: Capability,
+        call_id: int,
+        evidence: EvidenceRef,
+    ) -> bool: ...
 ~~~
+
+`HostResult` is the Host-validated response for one call: `status`, `output`, verified `evidence`, a current `mutation` or `prior_mutation` proof, a diagnostic `reason`, and `dispatched` accounting. Authorization, Provider dispatch, deduplication and Reconcile remain internal Host responsibilities; they are not separate methods exposed to the Skill Runtime.
 
 `Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request is recorded as `DENIED` without dispatch; the Host result marks this as pre-dispatch so Runtime does not consume a Skill action. Host consumes the grant, enforces the Mutation guard and effective action budget, validates Provider results, and checks Receipt/Evidence binding before exposing a result. Host-owned Reconcile READs consume the same effective budget and are tracked in the Host ledger. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. Any external side effect initiated by Skill code must be represented by a declared Capability and invoked through HostPort; there is no direct network, filesystem or subprocess escape hatch. Runtime counts Skill-originated dispatches; Host remains authoritative for the total including internal Reconcile actions.
 
@@ -130,7 +141,7 @@ A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.
 
 Nodes may use only the stages they need. To return `SUCCEEDED`, every declared `goal_check` must have a current `PASS` from the latest goal-verification phase, and no later Operation or successful Observation may occur before termination. An Operation or successful Observation invalidates earlier goal passes. A Procedure may re-evaluate goals after the final Operation using either the latest Observation or named, Host-verified call evidence from the same Run. `ctx.succeed()` and Procedure termination both enforce this gate. A blocked, failed or uncertain required stage precludes success. Operation success, `COMMITTED` or a Node return value alone cannot satisfy the gate.
 
-The Procedure can return `ctx.fail(reason: str)` for known failure, `ctx.unknown(reason: str)` for unresolved facts or effects, or `ctx.stop()` to propagate the recorded blocking stage result. All return `ExecutionOutcome`. For a known denial, the terminal status is `SAFE_STOPPED`; for a known call or Check failure (including an invalid Check callable or non-`Verdict` return) it is `FAILED`. A Check exception or explicit `Verdict.UNKNOWN`, and any outstanding uncertain effect, yields `UNRESOLVED`, even if Procedure code requests a different terminal status. A success request without a goal Check for the latest successful Observation epoch yields `FAILED` unless outstanding uncertainty or denial determines the terminal result. Calling `ctx.stop()` without a recorded blocker is an invalid termination and follows the same rule.
+The Procedure can return `ctx.fail(reason: str)` for known failure, `ctx.unknown(reason: str)` for unresolved facts or effects, or `ctx.stop()` to propagate the recorded blocking stage result. All return `ExecutionOutcome`. Default terminal mappings are `DENIED → SAFE_STOPPED`, known call / Check `FAIL → FAILED`, and Check `UNKNOWN` / uncertain mutation `OUTCOME_UNKNOWN → UNRESOLVED`. A source Node may override a call result with `failure_routes` or a Check result with `on_fail` / `on_unknown`; every override must remain non-success and is recorded as the Node's terminal RunStatus. These routes never rewrite the underlying `MutationRecord`: an `OUTCOME_UNKNOWN` mutation remains unknown, cannot satisfy a Goal, and is not safe to retry. In particular, a source route of `OUTCOME_UNKNOWN → SAFE_STOPPED` means only that the Procedure stops with that declared terminal status; it does not prove that the external effect was absent or resolved. Host reconciliation and the original Receipt remain authoritative. Invalid bindings, invalid route declarations, missing call proofs and invalid Host dispatch accounting cannot be softened by a Skill route. To return `SUCCEEDED`, every declared `goal_check` must have a current `PASS` from the latest goal-verification phase, with no later Operation or successful Observation. An incomplete goal yields `INCOMPLETE_GOAL_CHECKS`; a previously passing goal invalidated by a later stage yields `STALE_GOAL_CHECK`. Calling `ctx.stop()` without a recorded blocker is an invalid termination.
 
 ## 5. Outcome, Evidence, Receipt, Reconcile and action budget
 
