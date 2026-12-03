@@ -4,6 +4,14 @@ from copy import deepcopy
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+from scripts.contract import (
+    CAPABILITY_BINDINGS,
+    OWNER_ID,
+    bind_contract,
+)
+from scripts.procedure import main
+from scripts.when import EVENT_TYPE
+
 from ca_runtime import (
     CallStatus,
     Capability,
@@ -16,14 +24,6 @@ from ca_runtime import (
     Subject,
     run_procedure,
 )
-
-from scripts.contract import (
-    CAPABILITY_BINDINGS,
-    OWNER_ID,
-    bind_contract,
-)
-from scripts.procedure import main
-from scripts.when import EVENT_TYPE
 
 
 @dataclass(frozen=True)
@@ -214,9 +214,7 @@ class TestOwner:
         )
 
 
-def run_skill(
-    *, owner: TestOwner | None = None, invocation: Invocation | None = None
-):
+def run_skill(*, owner: TestOwner | None = None, invocation: Invocation | None = None):
     host = owner or TestOwner()
     selected_invocation = invocation or make_invocation()
     result = run_procedure(

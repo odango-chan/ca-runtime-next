@@ -11,7 +11,6 @@ from ca_runtime import Capability, SkillContract
 from .procedure import establishment_goal
 from .when import EVENT_TYPE
 
-
 OWNER_ID = "openamsm.smf.mas"
 OWNER_PACKAGE_ID = "urn:openamsm:mas:tool-contracts"
 OWNER_PACKAGE_VERSION = "1.6.0"
@@ -46,7 +45,11 @@ def bind_contract(
     if not isinstance(request_schema, type):
         raise ValueError("BINDING_ERROR: Host request schema must be a type")
 
-    missing = [capability_id for capability_id, _ in CAPABILITY_BINDINGS if capability_id not in capabilities]
+    missing = [
+        capability_id
+        for capability_id, _ in CAPABILITY_BINDINGS
+        if capability_id not in capabilities
+    ]
     if missing:
         raise ValueError(f"BINDING_ERROR: missing Capability exports: {missing}")
 
@@ -54,14 +57,18 @@ def bind_contract(
     for capability_id, callable_id in CAPABILITY_BINDINGS:
         capability = capabilities[capability_id]
         if not isinstance(capability, Capability):
-            raise ValueError(f"BINDING_ERROR: invalid Capability export: {capability_id}")
+            raise ValueError(
+                f"BINDING_ERROR: invalid Capability export: {capability_id}"
+            )
         if (
             capability.owner_id != OWNER_ID
             or capability.capability_id != capability_id
             or capability.callable_id != callable_id
             or capability.mutation is not True
         ):
-            raise ValueError(f"BINDING_ERROR: Owner 1.6.0 binding mismatch: {capability_id}")
+            raise ValueError(
+                f"BINDING_ERROR: Owner 1.6.0 binding mismatch: {capability_id}"
+            )
         bound.append(capability)
 
     if len({id(capability) for capability in bound}) != len(bound):

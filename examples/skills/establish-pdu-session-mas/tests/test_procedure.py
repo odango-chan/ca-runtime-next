@@ -1,7 +1,5 @@
 import pytest
 
-from ca_runtime import Capability, CommitState, RunStatus, Verdict
-
 from scripts.contract import CAPABILITY_BINDINGS, MAX_ACTIONS, OWNER_ID, bind_contract
 from scripts.when import EVENT_TYPE, when
 
@@ -14,6 +12,8 @@ from support import (
     make_request,
     run_skill,
 )
+
+from ca_runtime import Capability, CommitState, RunStatus, Verdict
 
 
 EXPECTED_CALLS = [
@@ -59,9 +59,7 @@ def test_contract_rejects_missing_or_wrong_owner_exports():
 
     wrong = dict(CAPABILITIES)
     capability_id, callable_id = CAPABILITY_BINDINGS[0]
-    wrong[capability_id] = Capability(
-        "wrong-owner", capability_id, callable_id, True
-    )
+    wrong[capability_id] = Capability("wrong-owner", capability_id, callable_id, True)
     with pytest.raises(ValueError, match="Owner 1.6.0 binding mismatch"):
         bind_contract(wrong, CreateSmContextData)
 
@@ -77,8 +75,7 @@ def test_success_runs_all_13_mutations_in_order_with_one_invocation():
     assert [call["call_id"] for call in owner.calls] == list(range(1, 14))
     assert len(report.outcome.mutations) == 13
     assert all(
-        mutation.state is CommitState.COMMITTED
-        for mutation in report.outcome.mutations
+        mutation.state is CommitState.COMMITTED for mutation in report.outcome.mutations
     )
     postconditions = [
         check for check in report.checks if check.stage == "POSTCONDITION"

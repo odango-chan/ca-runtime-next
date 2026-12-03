@@ -6,7 +6,6 @@ requestType is optional in the 3GPP schema, so absence never selects this Skill.
 
 from typing import Protocol
 
-
 EVENT_TYPE = "nsmf.create-sm-context"
 INITIAL_REQUEST = "INITIAL_REQUEST"
 

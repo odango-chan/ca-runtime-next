@@ -419,9 +419,7 @@ def record_establishment_event(
 
 
 @node
-def verify_establishment_goal(
-    ctx, event: CallResult
-) -> ExecutionOutcome:
+def verify_establishment_goal(ctx, event: CallResult) -> ExecutionOutcome:
     # Earlier Owner guarantees are checked immediately after their own calls.
     # Re-check only the terminal event here: the Owner evidence has a 10 s
     # freshness bound and earlier evidence may legitimately age during SSM wait.

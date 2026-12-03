@@ -10,7 +10,6 @@ from ca_runtime import (
     run_procedure,
 )
 
-
 READ = Capability("test-owner", "test.read", "TEST.READ", False)
 
 
