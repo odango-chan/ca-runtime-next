@@ -238,12 +238,15 @@ class ExecutionContext:
             return None
         return dict(routes)
 
-    def _call_failure_key(self, status, mutations):
+    def _call_failure_key(self, status, mutations, prior_mutation=None):
         if status is CallStatus.DENIED:
             return "DENIED"
         if status is CallStatus.OUTCOME_UNKNOWN:
             return "OUTCOME_UNKNOWN"
-        if any(item.state is CommitState.NOT_COMMITTED for item in mutations):
+        if any(item.state is CommitState.NOT_COMMITTED for item in mutations) or (
+            prior_mutation is not None
+            and prior_mutation.state is CommitState.NOT_COMMITTED
+        ):
             return "NOT_COMMITTED"
         return "FAILED"
 
@@ -268,6 +271,7 @@ class ExecutionContext:
 
         call_id = len(self._calls) + 1
         mutation_count_before = len(self._mutations)
+        prior_mutation_before = self._prior_mutation
         # Reserve one Skill-originated action. A Host may refund it only when
         # it explicitly confirms that the request was rejected before dispatch.
         self._actions_used += 1
@@ -318,7 +322,12 @@ class ExecutionContext:
 
         if status is not CallStatus.OK:
             new_mutations = self._mutations[mutation_count_before:]
-            key = self._call_failure_key(status, new_mutations)
+            new_prior_mutation = (
+                self._prior_mutation
+                if self._prior_mutation is not prior_mutation_before
+                else None
+            )
+            key = self._call_failure_key(status, new_mutations, new_prior_mutation)
             self._block(routes.get(key, _CALL_FAILURE[status]), reason or status.value)
             return CallResult(status, None)
 
