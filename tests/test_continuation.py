@@ -139,7 +139,7 @@ def finish_after_callback(ctx):
 
 def run(host, binding=BINDING):
     invocation = Invocation(
-        binding.invocation_id, "test.callback", None, Subject(binding.session.supi)
+        binding.invocation_id, "test.callback", None, Subject(binding.session.supi), 64
     )
     contract = SkillContract(
         invocation.event_type, None, (RECEIVE, CLEANUP), (completed,)

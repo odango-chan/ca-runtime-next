@@ -51,6 +51,8 @@ class Invocation:
     event_type: str
     request: object
     subject: Subject
+    # Positive Host budget; Runtime applies the Skill ceiling before dispatch.
+    action_budget: int
 
 
 @dataclass(frozen=True)
@@ -79,7 +81,10 @@ class HostResult:
     """Host-validated response. An OK read attests its output for this call.
 
     A deduplication hit uses prior_mutation with the verified original Receipt
-    and leaves mutation unset because this call was not submitted.
+    and leaves mutation unset because this call was not submitted. ``dispatched``
+    is False only when the Host confirms no requested external action was
+    dispatched (for example, a pre-dispatch refusal or dedupe resolution); None
+    is counted conservatively as dispatched.
     """
 
     status: CallStatus
@@ -88,6 +93,8 @@ class HostResult:
     mutation: MutationRecord | None = None
     reason: str | None = None
     prior_mutation: MutationRecord | None = None
+    # False proves no requested action was dispatched; None is conservative.
+    dispatched: bool | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -117,6 +124,8 @@ class SkillContract:
     request_schema: type | None
     capabilities: tuple[Capability, ...]
     goal_checks: tuple[Check, ...]
+    # Optional positive Skill ceiling; Host budget remains authoritative.
+    max_actions: int | None = None
 
 
 class HostPort(Protocol):
@@ -125,6 +134,9 @@ class HostPort(Protocol):
     The Host authenticates the Invocation, verifies scope and argument/result
     schemas, authorizes each dispatch, owns deduplication and reconciliation,
     and checks Owner proof before returning a mutation or evidence record.
+    It enforces invocation.action_budget across Skill calls and Host-started
+    Reconcile READs. A Skill call that dispatches no external action is reported
+    with dispatched=False; internal Reconcile READs still consume Host budget.
     """
 
     def invoke(
