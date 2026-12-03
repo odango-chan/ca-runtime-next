@@ -305,6 +305,10 @@ class ExecutionContext:
             self._block(RunStatus.UNRESOLVED, reason)
             return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
 
+        if reply.dispatched is not None and type(reply.dispatched) is not bool:
+            self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
+            return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
+
         missing_mutation_proof = (
             capability.mutation
             and reply.mutation is None
@@ -345,9 +349,6 @@ class ExecutionContext:
                 self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
                 return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
             self._actions_used -= 1
-        elif reply.dispatched is not None and type(reply.dispatched) is not bool:
-            self._block(RunStatus.UNRESOLVED, "INVALID_HOST_DISPATCH_ACCOUNTING")
-            return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
 
         if status is not CallStatus.OK:
             new_mutations = self._mutations[mutation_count_before:]
