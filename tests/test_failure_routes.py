@@ -121,6 +121,46 @@ def postcondition_unknown_with_route(ctx):
 
 
 @procedure
+def goal_postcondition_with_failure_route(ctx):
+    result = ctx.observe(READ)
+    if result.status is not CallStatus.OK:
+        return ctx.stop()
+    verdict = ctx.postcondition(
+        ready,
+        observation=result,
+        goal=True,
+        on_fail=RunStatus.SAFE_STOPPED,
+        on_unknown=RunStatus.UNRESOLVED,
+    )
+    if verdict is not Verdict.PASS:
+        return ctx.stop()
+    return ctx.succeed()
+
+
+def test_goal_postcondition_failure_route_is_preserved():
+    host = RouteHost(
+        HostResult(
+            CallStatus.OK,
+            {"ready": "0"},
+            (EvidenceRef("read-evidence", "test.ready"),),
+            dispatched=True,
+        )
+    )
+    result = execute(host, goal_postcondition_with_failure_route)
+
+    assert result.outcome.status is RunStatus.SAFE_STOPPED
+    assert result.outcome.reason == "CHECK_FAILED"
+
+
+def test_goal_postcondition_unknown_route_is_preserved():
+    host = RouteHost(HostResult(CallStatus.OK, {"ready": "1"}, dispatched=True))
+    result = execute(host, goal_postcondition_with_failure_route)
+
+    assert result.outcome.status is RunStatus.UNRESOLVED
+    assert result.outcome.reason == "EVIDENCE_UNAVAILABLE"
+
+
+@procedure
 def successful_read_claimed_as_not_dispatched(ctx):
     result = ctx.observe(READ)
     if result.status is not CallStatus.OK:
