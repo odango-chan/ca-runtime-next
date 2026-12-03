@@ -280,22 +280,16 @@ class ExecutionContext:
         except Exception:
             reply = None
         if not isinstance(reply, HostResult):
-            # Dispatch is uncertain after an exception or malformed response;
-            # keep the reservation and fail closed.
+            # A malformed reply cannot supply the Mutation proof required to
+            # authorize a source-level OUTCOME_UNKNOWN route.
             if capability.mutation:
                 self._mutations.append(
                     MutationRecord(CommitState.OUTCOME_UNKNOWN, None)
                 )
-                key, default_status = "OUTCOME_UNKNOWN", RunStatus.UNRESOLVED
-                reason, call_status = (
-                    "HOST_DISPATCH_UNCERTAIN",
-                    CallStatus.OUTCOME_UNKNOWN,
-                )
-            else:
-                key, default_status = "FAILED", RunStatus.FAILED
-                reason, call_status = "HOST_READ_FAILED", CallStatus.FAILED
-            self._block(routes.get(key, default_status), reason)
-            return CallResult(call_status, None)
+                self._block(RunStatus.UNRESOLVED, "HOST_DISPATCH_UNCERTAIN")
+                return CallResult(CallStatus.OUTCOME_UNKNOWN, None)
+            self._block(RunStatus.FAILED, "HOST_READ_FAILED")
+            return CallResult(CallStatus.FAILED, None)
 
         status, reason = reply.status, reply.reason
         if not isinstance(status, CallStatus):
