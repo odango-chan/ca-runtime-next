@@ -229,6 +229,19 @@ GOAL_CHECKS = (
 
 @node
 def validate_sm_subscription(ctx):
+    if (
+        ctx.precondition(
+            request_supported,
+            on_fail=RunStatus.FAILED,
+            on_unknown=RunStatus.UNRESOLVED,
+            requestType=ctx.input.requestType,
+            requestedPduSessionType=ctx.input.requestedPduSessionType,
+            requestedSscMode=ctx.input.requestedSscMode,
+        )
+        is not Verdict.PASS
+    ):
+        return None
+
     return _operation(
         ctx,
         SUBSCRIPTION,
@@ -442,17 +455,6 @@ def verify_pdu_session_establishment(ctx, results):
 
 @procedure
 def main(ctx):
-    if (
-        ctx.precondition(
-            request_supported,
-            requestType=ctx.input.requestType,
-            requestedPduSessionType=ctx.input.requestedPduSessionType,
-            requestedSscMode=ctx.input.requestedSscMode,
-        )
-        is not Verdict.PASS
-    ):
-        return ctx.stop()
-
     subscription = validate_sm_subscription(ctx)
     if subscription is None:
         return ctx.stop()
