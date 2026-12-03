@@ -379,6 +379,7 @@ class GuardHost(TestHost):
 
 @pytest.mark.parametrize("status,state,reason,terminal", [
     (CallStatus.FAILED, CommitState.COMMITTED, "DUPLICATE_MUTATION", RunStatus.FAILED),
+    (CallStatus.FAILED, CommitState.NOT_COMMITTED, "RETRY_REQUIRED", RunStatus.FAILED),
     (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN, "MUTATION_PENDING", RunStatus.UNRESOLVED),
     (CallStatus.OUTCOME_UNKNOWN, CommitState.OUTCOME_UNKNOWN, "MUTATION_OUTCOME_UNKNOWN", RunStatus.UNRESOLVED),
 ])
@@ -402,6 +403,20 @@ def test_guard_hit_rejects_unbound_original_receipt(overrides):
     assert report.outcome.status is RunStatus.UNRESOLVED
     assert report.outcome.reason == "INVALID_PRIOR_MUTATION"
     assert report.outcome.prior_mutation is None
+
+
+@pytest.mark.parametrize("status,state,reason", [
+    (CallStatus.OUTCOME_UNKNOWN, CommitState.NOT_COMMITTED, "RETRY_REQUIRED"),
+    (CallStatus.FAILED, CommitState.COMMITTED, "RETRY_REQUIRED"),
+    (CallStatus.FAILED, CommitState.NOT_COMMITTED, "DUPLICATE_MUTATION"),
+])
+def test_retry_required_guard_hit_rejects_inconsistent_status_or_state(status, state, reason):
+    host = GuardHost(status, state, reason)
+    report = run(host)
+    assert report.outcome.status is RunStatus.UNRESOLVED
+    assert report.outcome.reason == "INVALID_PRIOR_MUTATION"
+    assert report.outcome.prior_mutation is None
+    assert report.outcome.mutations == (MutationRecord(CommitState.OUTCOME_UNKNOWN, None),)
 
 
 def test_uncertain_call_cannot_use_original_receipt_as_current_commit_proof():
