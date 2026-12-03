@@ -323,7 +323,7 @@ def test_create_callback_timeout_preserves_unknown_mutation_and_stops_later_node
         (CallbackKind.N2_SETUP_RESPONSE,),
         timeout=0.01,
     )
-    bound = capabilities(CREATE_CONTRACT.CAPABILITY_SPECS)
+    bound = capabilities(CREATE_CONTRACT.CAPABILITY_SPECS, CREATE_CONTRACT.OWNER_ID)
     contract = CREATE_CONTRACT.build_contract(
         "test.nsmf.create", bound, CREATE_PROCEDURE.GOAL_CHECKS
     )
@@ -376,7 +376,7 @@ def test_modify_already_accepts_exact_existing_target_without_n1n2_dispatch():
 def test_modify_mismatched_qos_target_cannot_pass_goal():
     outputs, guarantees = modify_host_outputs("APPLIED")
     outputs["UPN.MODIFY_QOS_DELTA"]["five_qi"] = "9"
-    bound = capabilities(MODIFY_CONTRACT.CAPABILITY_SPECS)
+    bound = capabilities(MODIFY_CONTRACT.CAPABILITY_SPECS, MODIFY_CONTRACT.OWNER_ID)
     contract = MODIFY_CONTRACT.build_contract(
         "test.nsmf.modify", bound, MODIFY_PROCEDURE.GOAL_CHECKS
     )
