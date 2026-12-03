@@ -10,6 +10,7 @@ from support import (
     make_request,
     run_skill,
 )
+
 from ca_runtime import Capability, CommitState, RunStatus, Verdict
 
 EXPECTED_CALLS = [

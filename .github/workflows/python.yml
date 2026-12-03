@@ -25,8 +25,6 @@ jobs:
         with:
           python-version-file: .python-version
       - run: uv sync --locked
-      - run: uv run --no-sync ruff check --diff examples/skills/establish-pdu-session-mas/tests/test_procedure.py
-        continue-on-error: true
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync pytest
