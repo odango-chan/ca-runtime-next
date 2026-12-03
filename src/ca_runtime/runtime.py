@@ -307,8 +307,12 @@ class ExecutionContext:
         elif reply.prior_mutation is not None:
             status, reason = CallStatus.FAILED, "INVALID_PRIOR_MUTATION"
 
-        if status is CallStatus.DENIED and reply.dispatched is True:
-            if capability.mutation:
+        if status is CallStatus.DENIED and (
+            reply.dispatched is True
+            or reply.mutation is not None
+            or reply.evidence
+        ):
+            if capability.mutation and reply.mutation is None:
                 self._mutations.append(
                     MutationRecord(CommitState.OUTCOME_UNKNOWN, None)
                 )
