@@ -1,98 +1,31 @@
-# ADR 0001: Python-native Skill execution
+# ADR 0001: Python-native Skill execution (Superseded)
 
-- **Status:** Accepted for prototype baseline; domain-neutral boundary amendment pending PR #11
-- **Date:** 2026-12-02
+- **Status:** Superseded / Rejected as an active CA direction
+- **Decision date:** 2026-12-02
+- **Superseded:** 2026-12-03
 - **Scope:** ca-runtime-next 0.x prototype only
+- **Replacement authority:** CA-SL 1.6.0 YAML and ca-agent-next Host / Runtime
+- **Tracking:** [ca-agent-next#197](https://github.com/odango-chan/ca-agent-next/issues/197)
 
-## Context
+## Historical context
 
-The existing CA work has deterministic execution semantics expressed through a structured contract/procedure model. For an independently openable prototype, the authoring experience should be easier to read and execute without first building a new language toolchain.
+The prototype explored whether ordinary Python syntax and a procedure.py entry point would be easier to author than the existing structured Contract / Procedure model. It demonstrated Node lifecycle and CA execution semantics using a separate Python package.
 
-The prototype is also intended to be understandable to the broader Agent Skill ecosystem. A top-level `SKILL.md` and familiar `scripts/` directory should remain usable outside CA; CA-specific entry points should be optional conventions rather than a replacement Skill format.
+## Why the decision was superseded
 
-The first release is a Demo, not a production platform. It should validate the CA semantics with minimal implementation and avoid unnecessary production DFX.
+The exploration was prematurely promoted into an independent Runtime and authoring convention before comparing it against the already published CA-SL 1.6.0 YAML Procedure model. The project then had two competing workflow descriptions, two execution contracts and unclear ownership of generation, validation and Runtime dispatch.
 
-## Decision
+The original user priority was to first validate how a Procedure should be written, then decide whether a generator was needed, and only later consider a decision-model compromise. Creating a Python-native Runtime reversed that order and treated an experiment as a product decision.
 
-Adopt a Python-native authoring convention:
+## Current decision
 
-- General Agents read `SKILL.md` and explicit resources. The Skill package may contain `when.py`, `contract.py` and `procedure.py`; these are authoring conventions consumed by their respective outer components, not all Runtime entry points.
-- `scripts/when.py` may export a plain `when(event) -> bool` function for an external Host/Resolver. Runtime does not load or evaluate `when.py`. The Skill ID is the `name` field in `SKILL.md` frontmatter and is unique among installed Skills.
-- `scripts/contract.py` declares the event type, shared request schema and canonical Owner/Provider Capability object references.
-- `scripts/procedure.py` defines the executable Procedure with `@procedure`, independently recorded Nodes with `@node`, and deterministic check functions with the core `@check` decorator.
-- Add `scripts/tools/` and `scripts/lib/` only as needed. Check functions may be colocated in `procedure.py` or imported from optional helpers; `checks.py` is not mandatory and has no special loader role.
-- An executable Skill should keep deterministic pytest tests in its own optional `tests/` directory, using ordinary test functions, fixtures and parametrization. An optional `case_id` marker preserves Case identity without introducing a Case DSL. Optional `evals/` is reserved for LLM/behavioral evaluations, not deterministic Runtime tests.
-- Skill-local `tests/` and `evals/` are development assets, not Runtime entry points; Runtime never loads or scans them. Pytest is a development/test dependency, never a Runtime dependency. Runtime's own unit/integration tests remain in the Runtime repository's top-level `tests/`.
-- Keep tests/evals in Skill source packages for reproducibility; a production Runtime bundle may omit them as development-only assets.
-- Node identity defaults to the Skill/Procedure/function qualified name; an Invocation-wide index distinguishes repeat and nested calls.
-- Normal Python calls and control flow define the executed path. The Runtime records the path actually taken.
-
-The Runtime is deliberately narrower than the overall Skill system:
-
-- An external Host/Resolver selects a Skill and validates ingress before invoking Runtime.
-- Execution Runtime runs the already bound Procedure and Node lifecycle.
-- Host owns Invocation validation, authorization, Evidence/Receipt boundaries, reconciliation coordination, and response obligations.
-- Procedure uses ExecutionContext, which calls HostPort before any Provider/Owner operation.
-- Network transport, protocol codecs, ingress adapters and asynchronous event correlation remain outside Runtime and are supplied by Host/Provider integrations.
-
-Enforce the [stage and Outcome rules](../architecture.md#4-four-execution-stages) on the executed path. `@check` is a core decorator for pure functions returning the explicit `Verdict` enum; it is not a Boolean predicate shortcut. Business success requires a goal Postcondition aggregate of PASS against the latest successful Observation epoch. Host verifies Evidence and Receipt binding, reconciles uncertain effects, and permits a retry only through a new, explicitly requested and re-authorized Invocation referencing a reconciled `NOT_COMMITTED` Receipt; the retry creates a new linked Receipt. Mutation-key projection and the Runtime invocation boundary are specified in the [Runtime architecture](../architecture.md#5-outcome-evidence-receipt-and-reconcile) and [CLI boundary](../architecture.md#7-cli-boundary).
+- CA-SL 1.6.0 YAML is the sole Skill authoring language.
+- assurance/procedure.yaml is the sole deterministic Procedure DAG.
+- assurance/contract.yaml and assurance/predicates.yaml remain the corresponding YAML contracts.
+- Compiler 3.0.0 / API /2 produces the Artifact consumed by the existing ca-agent-next Host / Runtime.
+- Optional scripts/ Script Registry entries are local transform / predicate helpers only; they do not define Nodes, routes or workflow control flow.
+- procedure.py, when.py / contract.py Python entry modules, generated Python Procedures, a Python-native Runtime, dual execution paths and compatibility fallback are not supported.
 
 ## Consequences
 
-### Positive
-
-- Skill authors use familiar Python syntax and can run a Procedure directly through a small CLI once implemented.
-- Skill selection and Procedure execution are separate lifecycle phases; selection is outside Runtime.
-- No custom Compiler, Python AST frontend, Graph IR, or mandatory LangGraph dependency is needed for the first Demo.
-- Protocol-specific dependencies do not inflate the Runtime core.
-- The same Skill can retain a general `SKILL.md` for non-CA LLMs.
-
-### Trade-offs and constraints
-
-- Import and execution follow the [trusted-code constraints](../architecture.md#9-trust-model), including pure computation and Runtime APIs only. These constraints rely on review and tests. Python execution is not sandboxed.
-- Actual runtime records do not provide static proof of determinism or CA-SL 1.6.0 DAG and route conformance. Selection uses the prototype's explicit no-match and ambiguity rules.
-- Renaming a Node function changes its default Node identity; persisted records must be associated with a Skill/code version.
-- The Python convention is not a silent replacement for CA-SL 1.6.0 YAML. Existing semantics remain unchanged until a separate migration decision is made.
-
-## Alternatives considered
-
-### Keep YAML as the only authoring interface
-
-Rejected for this prototype because it retains a second authoring language and the verbosity that motivated the experiment. Existing CA-SL 1.6.0 YAML remains unchanged as an existing specification; this ADR does not migrate it.
-
-### Build a custom Python Compiler / AST frontend
-
-Deferred. It would add a compiler surface before the Demo has proven that static graph extraction is necessary. The first prototype uses trusted Python execution and focused runtime contracts/tests.
-
-### Make LangGraph the authoring and execution foundation
-
-Deferred. LangGraph may be reconsidered if a demonstrated use case needs complex long-running graph scheduling/checkpointing. It is not a required dependency and does not replace CA Outcome, Evidence, Receipt, or Reconcile semantics.
-
-### Put selection, contract, and procedure in one file
-
-Rejected for the initial convention because Resolver should load and evaluate selection without importing Procedure code or initializing execution dependencies.
-
-## Demo non-goals
-
-No HA/clustering/distributed scheduling, production observability stack, multi-tenancy/complex RBAC platform, plugin marketplace, configuration center, deployment management, elaborate retry/compensation framework, Skill Studio, custom Compiler, LangGraph dependency, or YAML compatibility layer.
-
-## Follow-up evidence required
-
-Before describing the Runtime prototype as implemented, tests must cover:
-
-- binding an already selected Skill and canonical Capability references;
-- Node registration, repeated invocation identity and exception outcomes;
-- distinction between Check Verdicts and Execution Outcomes;
-- `@check` marker enforcement, decorator exclusivity and invalid return handling;
-- all four stages, including an OK Operation with a FAIL or UNKNOWN Postcondition;
-- success-gate invalidation after later Operations or successful Observations;
-- preservation of UNKNOWN;
-- Evidence provenance and Host verification;
-- Mutation Receipt binding, canonical mutation-key projection, deduplication and all Reconcile branches using a test-only Fake Host;
-- explicit retry after reconciled NOT_COMMITTED, including fresh authorization and a new linked Receipt;
-- action-budget enforcement and failure-route behavior;
-- explicit non-claim that trusted Python is not sandboxed; untrusted generated code must not execute until a real OS-level isolation boundary exists.
-
-Skill selection, ingress validation, network transport, protocol codecs and production Host/Provider integration are outside this Runtime repository's acceptance scope. Record whether each test uses a Fake Host, a real Host/Provider or a real end-to-end path; do not infer a higher evidence tier from pytest PASS.
-
-Passing these tests validates only the covered behavior. A pytest PASS is not itself a CA Run SUCCEEDED Outcome, and it does not establish production readiness or sandboxing.
+This repository no longer provides an active Runtime package. The Python implementation and its tests are removed. ADR 0001 and ADR 0002 remain as historical records; they do not authorize future Python-native implementation work.
