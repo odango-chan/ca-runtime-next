@@ -446,6 +446,8 @@ def verify_pdu_session_establishment(ctx, results):
                 predicate,
                 evidence={"result": (result, guarantee)},
                 goal=True,
+                on_fail=RunStatus.SAFE_STOPPED,
+                on_unknown=RunStatus.UNRESOLVED,
             )
             is not Verdict.PASS
         ):
