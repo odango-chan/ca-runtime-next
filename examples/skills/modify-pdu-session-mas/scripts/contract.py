@@ -1,7 +1,7 @@
 """Host-bound contract for the Scheme C MAS Modify Skill."""
 
-from dataclasses import dataclass
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from ca_runtime import Capability, SkillContract
 
