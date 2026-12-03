@@ -82,8 +82,9 @@ class HostResult:
 
     A deduplication hit uses prior_mutation with the verified original Receipt
     and leaves mutation unset because this call was not submitted. ``dispatched``
-    is False only when the Host confirms a pre-dispatch refusal; None is counted
-    conservatively as dispatched.
+    is False only when the Host confirms no requested external action was
+    dispatched (for example, a pre-dispatch refusal or dedupe resolution); None
+    is counted conservatively as dispatched.
     """
 
     status: CallStatus
@@ -134,7 +135,8 @@ class HostPort(Protocol):
     schemas, authorizes each dispatch, owns deduplication and reconciliation,
     and checks Owner proof before returning a mutation or evidence record.
     It enforces invocation.action_budget across Skill calls and Host-started
-    Reconcile READs. A pre-dispatch refusal is reported with dispatched=False.
+    Reconcile READs. A Skill call that dispatches no external action is reported
+    with dispatched=False; internal Reconcile READs still consume Host budget.
     """
 
     def invoke(
