@@ -78,10 +78,11 @@ class NodeRef:
 class UseResult:
     """A call result with framework status kept separate from business fields."""
 
-    __slots__ = ("_call_result",)
+    __slots__ = ("_call_result", "_output")
 
     def __init__(self, result: CallResult):
         self._call_result = result
+        self._output = deepcopy(result.output)
 
     @property
     def call_status(self) -> CallStatus:
@@ -93,12 +94,12 @@ class UseResult:
 
     @property
     def output(self):
-        return deepcopy(self._call_result.output)
+        return deepcopy(self._output)
 
     def __getattr__(self, field: str):
         if field.startswith("_"):
             raise AttributeError(field)
-        output = self._call_result.output
+        output = self._output
         if isinstance(output, Mapping):
             if field not in output:
                 raise AttributeError(field)

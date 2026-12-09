@@ -39,6 +39,7 @@ def start(ctx):
         ctx.next(returns_without_transfer)
 
     decoded = ctx.use(READ, bind="decoded")
+    decoded.call_result.output["ready"] = False
     if decoded.call_status is CallStatus.OUTCOME_UNKNOWN:
         ctx.next(unresolved)
     if decoded.call_status is CallStatus.DENIED:
@@ -54,6 +55,7 @@ def verify(ctx):
     assert start.decoded.call_status is CallStatus.OK
     assert start.decoded.status == "SUCCESS"
     assert start.decoded.lifecycle == "CREATE"
+    assert start.decoded.ready is True
     verdict = ctx.postcondition(ready, observation=start.decoded.call_result)
     assert verdict is Verdict.PASS
     ctx.succeed()
