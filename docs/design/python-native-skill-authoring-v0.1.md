@@ -299,7 +299,7 @@ class NodeSkillContract:
     max_actions: int | None
 ~~~
 
-SchemaRef is an immutable reference into the canonical Schema registry, not an inline or locally redefined Schema. PredicateEvaluator is a trusted pure callable with the signature shown in the type table below. The registry is immutable for the lifetime of a Run.
+SchemaRef is an immutable reference into the canonical Schema registry, not an inline or locally redefined Schema. PredicateEvaluator is a trusted pure callable with the signature shown in the type table below. It must return exactly one `Verdict`; `bool`, `None`, another value or an exception is invalid and fails closed. It may not dispatch Capabilities, access the network/filesystem, or perform Reconcile. The registry is immutable for the lifetime of a Run.
 
 | Type | Required members | Rule |
 |---|---|---|
