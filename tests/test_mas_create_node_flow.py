@@ -477,7 +477,9 @@ class FakeMasHost:
                 "authorized_qos": "authorized-qos-updated",
                 "policy_assoc_id": "policy-1",
             },
-            CA_CHARGING.callable_id: {"charging_ref": "charging-1"},
+            # The published Owner guarantee is "ca.charging-step-skipped".
+            # This token does not claim charging provisioning occurred.
+            CA_CHARGING.callable_id: {"charging_ref": "charging-step-skipped"},
             UPN_CREATE.callable_id: {"n4_seid": "n4-1", "est_done": "true"},
             SSM_SIGNAL.callable_id: {
                 "an_tunnel": "ready",
