@@ -1,131 +1,102 @@
-# Self-review: independent-implementation feasibility of the Python-native v0.1 design closure
+# Self-review: second design revision of Python-native Skill authoring v0.1
 
 - **Document type:** Author self-assessment, not an independent review, not an APPROVE and not a design freeze
 - **Repository:** odango-chan/ca-runtime-next
-- **Subject:** PR #16 closing design revision (`docs/design/python-native-skill-authoring-v0.1.md` and `docs/adr/0004-python-native-skill-authoring-v0.1.md`)
-- **Revision base reviewed before this revision:** `047248cdc025bc315c79dacb546b31baa5ca4089`
+- **Subject:** PR #16 second design revision (`docs/design/python-native-skill-authoring-v0.1.md`, `docs/adr/0004-python-native-skill-authoring-v0.1.md`, `docs/architecture.md`, this record)
+- **Revision base reviewed and superseded:** `4ed4e459c46b0d5ed8dc8d4724f1887f4c97c23c`
+- **Reviews being answered:** implementation-feasibility review `6256809027` and cross-artifact integration review `6256831183`
 - **Target base:** `main @ c006e773e8105eb608685bee65b8e94b13cc0992`
 - **Date:** 2026-12-09
 
 ## 1. Purpose and method
 
-The integration review at `047248c` found four P1 design gaps and five P2 clarifications. The maintainer then requested a final design closure that a DSH implementer, without prior design-discussion context, could implement directly.
+The two independent reviews at `4ed4e45` found six P1 design gaps and nine P2 clarifications. This revision answers them in the four documentation files without starting implementation.
 
-This self-review asks one question:
+The self-review asks one question:
 
-> Given only the revised design document, ADR 0004, the existing `main` Runtime source and tests, the PR #15 prototype (as read-only evidence), and the pinned Owner/Provider artifacts, can an implementer build the v0.1 Runtime without inventing a key control semantic, result state, Schema rule or acceptance criterion?
+> Given only the revised design document, ADR 0004, the existing `main` Runtime source and tests, the PR #15 prototype as read-only evidence, and the pinned Owner/Provider artifacts, can an implementer build Phase A without inventing a key control semantic, result state, Schema rule, kernel interface or acceptance criterion?
 
-The method was:
+Method:
 
-1. Read the complete design document, ADR 0004, `main` model/runtime source, all existing tests, ADR 0001/0002/0003, PR #15's `nodes.py` and MAS fixture, and the pinned Owner/Provider contracts and Schemas.
-2. Walk the twelve required design questions and the four P1 / five P2 findings against the revised sections.
-3. Extract every concrete fixture value from the design (request, 15 call arguments, 15 outputs, 16 Nodes, expected statuses) and validate it against the actual pinned Owner/Provider Schemas with a local ad-hoc script (not committed).
-4. Validate the pinned Capability/Callable/guarantee mappings against the actual Owner 1.6.0 package and Provider v3 catalog.
-5. Run document structural checks: section numbering, cross-reference resolution, fence balance, required-token presence, no placeholder marker, and the OPEN/Draft/Proposed status assertions.
+1. Read the complete PR #16 diff, both review bodies, Issue #13, `main @ c006e773` (`model.py`, `runtime.py`, all tests), ADR 0001/0002, PR #15's authoring surface and fixture, and the pinned Owner 1.6.0 / Provider v3 artifacts.
+2. Walk each P1 finding against the revised sections and record the concrete decision, section and acceptance test.
+3. Walk each P2 finding and confirm the contract is either pinned or explicitly marked out of scope.
+4. Cross-check every type name, signature, field and count used in more than one section.
+5. Re-check the MAS Create happy path: 16 Nodes, 15 calls (13 MUTATION + 2 READ), 13 COMMITTED current records, 15 raw EvidenceRefs, 2 VerifiedEvidence, actions 15 / budget 16, one Goal PASS.
+6. Check the four files for consistent phase-gate language and for any surviving wait-for-#197 statement.
 
-## 2. Automated design-consistency results
+## 2. What changed in this revision
 
-The ad-hoc check ran 204 assertions with 0 failures. Categories:
-
-| Check category | Result |
+| Finding | Revision |
 |---|---|
-| Document structure, section cross-references, fence balance, no placeholders | PASS |
-| P1-01..P1-04 and P2-01..P2-05 are present and mapped to sections/tests | PASS |
-| Required token/type/signature coverage (`ValidatedSkillModule`, `RegisteredSkill`, `SchemaRegistry`, `SchemaResolver`, `CommitProof`, `DispatchState`, `ExecutionKernel`, `PredicateEngine`, `STALE_GOAL_CHECK`, `NODE_RETURNED_WITHOUT_TRANSFER`, etc.) | PASS |
-| 13 Owner Capability -> Callable mappings and MUTATION effects match the pinned Owner 1.6.0 `capability-contracts.yaml` | PASS |
-| 13 Owner Evidence guarantee IDs exist in the pinned Owner 1.6.0 `evidence-guarantees.yaml` | PASS |
-| 13 fixture Owner outputs validate against the exact pinned Owner output JSON Schemas (including `const` values such as `validated: "1"`, `phase: "SKIPPED"`, `lifecycle: "OPERATIONAL"`, `up_anchor: "1"`, `ue_addr: "1"`, `charging_ref: "1"`, `n3_synced: "1"`, `last_event: "1"`) | PASS |
-| 13 fixture Owner input argument maps validate against the exact pinned Owner input JSON Schemas | PASS |
-| NAS Decode fixture output validates against the pinned Provider v3 Decode output Schema | PASS |
-| MAS Context fixture output validates against the pinned Provider v3 Context result Schema | PASS |
-| Provider Callable -> Capability -> output SchemaRef bindings match the pinned Provider v3 catalog | PASS |
-| Fixture request/decode/context/output values are JSON-round-trippable | PASS |
-| 16-Node / 15-Capability-call table and 13+2 effect split are present | PASS |
+| P1-01 | Section 4.4 defines `LoweredSkillModule`, `NodeCode`, `CodeSlot`; Section 4.6 defines the nine-step lowering/compile/extract/verify/`FunctionType`/namespace mechanism; Section 4.3 adds AST deep copies, `tree_digest`, revalidation and construction guards; Section 4.6 step 8 proves why module/decorator/import side effects cannot occur. |
+| P1-02 | Section 3.4 adds `PredicateBinding`/`EvaluatorIdentity`; Section 3.5 defines frozen `SkillBindings`, alias identity, duplicate/override rules and digest participation; Section 7.3 replaces `field_schema -> SchemaRef` with `SchemaLocation`/`ResolvedSchema`/`FieldLookup`; Section 6.7 fixes nested `.pyi` typing. |
+| P1-03 | Section 3.2 and Section 8.2 split current-attempt fields from `prior_*`; Section 8.6 is rewritten with separate current/prior columns; Section 8.11 answers the six required questions; Section 8.10 rewrites the invariants; Section 13.9 row 8 follows the split. |
+| P1-04 | Section 9.3 adds `CallPlan`, `EvidenceBinding`, `PredicateEvaluation.on_fail/on_unknown`; Section 9.5 is a normative legacy mapping table covering Capabilities, Checks, Goal checks, `failure_routes`, `on_fail`/`on_unknown`, both postcondition modes and Node tracing; Section 9.4/9.6/9.7 are extended; Section 14.11 adds route-parity, postcondition-mode and dedupe-revision tests. |
+| P1-05 | Section 8.5 defines the two evidence populations (15 raw, 2 verified) and the no-reuse rules; Section 13.6/13.7 and 14.8/14.12 assert them separately. |
+| P1-06 | Section 2.3 replaces the #197 gate with Phase A/Phase B; Section 15.1/15.2 and ADR 0004 and architecture.md are aligned; Issue #13 is revised. |
+| P2-01 | Section 7.9 pins JSON Schema 2020-12, `jsonschema>=4.23,<5`, `referencing`, registry-only `$ref`, `format` annotation-only, `rfc8785`. |
+| P2-02 | Section 7.8 adds the per-keyword refinement relation and the `PROVEN`/`REJECTED`/`UNPROVABLE` rule. |
+| P2-03 | Section 7.10 and Section 3.4 add `EvaluatorIdentity` into the registry snapshot digest. |
+| P2-04 | Section 8.8 chooses decision A (legacy behavior) and Section 9.6/9.7 pin it; the contradictory row is withdrawn. |
+| P2-05 | Section 7.11 pins supported minors, grammar version, `interpreter_tag` and no-cache/no-reuse. |
+| P2-06 | Sections 4.1/4.3/4.4/3.5/9.3 define the missing types; Section 17.5 records ownership/lifetime/visibility. |
+| P2-07 | The 204-assertion claim is removed as evidence; this record states explicitly that the check was author-side ad-hoc work, not CI, not independent and not runtime evidence. |
+| P2-08 | Sections 7.4, 13.10, 13.11 define the Host-private artifact key, slot, committed bytes and no-leak test. |
+| P2-09 | Section 2.1 keeps PR #15 OPEN / Draft, non-normative, not a merge target and untouched. |
 
-One important correction made during this check: the pre-existing PR #15 Fake Host fixture used synthetic Owner output values that do **not** satisfy the pinned Owner schemas (for example `validated: "true"` instead of the `const "1"`, `phase: "NOT_REQUIRED"` instead of the `const "SKIPPED"`, `lifecycle: "CREATED"` instead of the `const "OPERATIONAL"`, `ue_addr: "10.0.0.1"` instead of the `const "1"`, `charging_ref: "charging-step-skipped"` instead of the `const "1"`). The revised design pins schema-valid values in Section 13.6. This matters because the design requires the Host to validate results against the exact output Schema and the downstream inputs would otherwise fail.
+## 3. Can an implementer answer the critical questions without inventing semantics?
 
-The check script is intentionally local/ad-hoc and is not part of the repository diff. Its conclusions depend on the local pinned artifacts; the fixture lock in the implementation phase is the durable reproduction mechanism.
-
-## 3. P1/P2 closure assessment
-
-### P1-01 - source loading and AST execution boundary
-
-Closed. The design now specifies:
-
-- `SkillSource` with byte identity and SHA-256;
-- `parse_skill -> validate_skill -> lower_skill -> register_skill -> run_nodes`;
-- construction-guarded `ParsedSkillModule` / `ValidatedSkillModule` / `LoweredSkillModule` / `RegisteredSkill`;
-- AST-based decorator collection and entry discovery, never Python import-time decorator application;
-- a lowered, decorator-free compiled image with injected canonical constants;
-- rejection of a raw `ModuleType`, function, path or partially validated artifact;
-- an explicit ban on module-level executable statements and on `contract.py` import execution;
-- explicit runtime backstops and diagnostic codes.
-
-An implementer no longer has to guess when validation happens relative to module execution, how Nodes are collected, or what the entrypoint accepts.
-
-### P1-02 - Schema Registry and canonical binding
-
-Closed. The design specifies exact `SchemaRef` identity and versioning, immutable `SchemaRegistry`, `SchemaResolver`, `CapabilityBinding` input/output/Evidence/Receipt metadata, request Schema validation, Predicate bindings Schemas, fixture-origin refinement rules, deterministic `.pyi` generation, and exact `C.NAME` / `P.NAME` resolution and lowering. The Schema-registry digest participates in the contract/module identity, so a mismatch is detectable before execution.
-
-Residual implementation work is to materialize the real registry files and pinned refs; the design does not leave the resolver responsibility ambiguous.
-
-### P1-03 - per-call result and evidence binding
-
-Closed. The design fixes `call_id` allocation, `DispatchState`, `UseResult`, `CallRecord`, `CommitProof`, `VerifiedEvidence`, the complete per-call state table, READ/MUTATION differences, DENIED/pre-dispatch semantics, verified NOT_COMMITTED semantics, OUTCOME_UNKNOWN semantics, traceability invariants, and the no-fabrication rules. In particular, a never-dispatched call has no mutation/receipt/proof/commit state/output, and NOT_COMMITTED requires a verified receipt and proof.
-
-### P1-04 - shared runtime execution kernel
-
-Closed. The design requires extracting one `ExecutionKernel` and one `PredicateEngine` from `ExecutionContext`, with a legacy adapter and a Node adapter delegating to the same governed operations. It fixes the kernel state, operations, transition table, ownership matrix, conformance obligations and a legacy-vs-Node equivalence test. A Node adapter that copies `_block`, `_advance`, `_record_mutation`, `_valid_prior_mutation`, `_verify_ref`, `_goal_failure_reason` or `_finish` is explicitly rejectable.
-
-### P2 closure
-
-- P2-01: effective budget is exactly `min(Invocation.action_budget, max_actions)` when the Skill ceiling exists, otherwise the Host budget; refund only on `dispatched=False`; Host Reconcile reads share the Host-authoritative ledger.
-- P2-02: `CHECK_EXCEPTION -> UNKNOWN -> UNRESOLVED` is preserved; non-`Verdict` returns are `INVALID_CHECK_RESULT -> FAILED`; missing Evidence is UNKNOWN; malformed binding shape is FAILED.
-- P2-03: structural limits are enumerated, and the design explicitly refuses to call them CPU/memory execution bounds or a sandbox.
-- P2-04: request vector, 15 call arguments, 15 schema-valid outputs, expected statuses, receipts/proofs/Evidence counts, budget figures and negative variants are pinned.
-- P2-05: PR #15 is explicitly non-normative and not a merge target; its incompatible API cannot be reused; an owner disposition decision is required after acceptance.
-
-## 4. Can an implementer answer the twelve questions without inventing semantics?
-
-| # | Implementer question | Answer supplied | Residual judgement expected |
+| # | Implementer question | Answer supplied | Residual judgement |
 |---:|---|---|---|
-| 1 | Source-to-Run lifecycle | Stages, artifacts, guards, failure codes | Low: implement per code blocks |
-| 2 | Automatic `@node` assembly | AST decorator collection and lowering | Low |
-| 3 | Entry discovery | Zero in-degree, graph rules | Low |
-| 4 | `ctx.use()` argument/Schema checks | Static + pre-dispatch + Host + defensive output check | Low; choose JSON Schema subset already listed |
-| 5 | Immediate `ctx.next()` exit | Return-token lowering, runner loop, negative grammar | Low |
-| 6 | Cross-Node references | Capture ids, read-only Run store, lowering | Low |
-| 7 | Branch dominance | Statement CFG, inter-Node CFG, dominator algorithm, join/refinement rules | Medium: implement standard dominators; acceptance tests pin behavior |
-| 8 | UNKNOWN blocking later mutations | Blocker, kernel transition table, runner | Low |
-| 9 | Host Reconcile | Host-internal flow and kernel handling, no Runtime API | Low; no Reconcile transport is implemented by Runtime |
-| 10 | Receipt/Commit Proof/Evidence verification | Exact field checks, sources, traceability, failure mapping | Low |
-| 11 | Goal PASS | Epoch, recording, stale/incomplete gate, terminal table | Low |
-| 12 | Full MAS Create Fake Host | Exact 16/15/13 sequence, arguments, outputs, statuses, assertions, negative variants | Low-medium: fixture files and lock must be created per Section 13.2/13.10 |
+| 1 | How does a validated Node become a callable? | Section 4.6 steps 1-9: rewrite, compile, extract, verify, `FunctionType`, globals table, freeze. | Low. |
+| 2 | When are C/P/Predicate bindings injected? | Validation resolves aliases; lowering folds C and emits predicate slots; registration binds canonical objects by identity. | Low. |
+| 3 | How is a modified AST detected? | Deep copies at boundaries, `tree_digest`, revalidation before rewrite, `AST_DIGEST_MISMATCH`, image digest at registration. | Low. |
+| 4 | How are nested inline Schemas represented? | `SchemaLocation(root, pointer)` + `ResolvedSchema`/`FieldLookup`; no synthetic `SchemaRef`. | Low-medium: JSON Pointer rules are explicit; union ambiguity is fail-closed. |
+| 5 | How is a canonical Predicate alias bound? | `PredicateBinding` + frozen `SkillBindings`; `contract_digest` and registry snapshot digest. | Low. |
+| 6 | What exactly does a deduplicated call expose? | Section 8.6 row 16/17 and Section 8.11: `NOT_DISPATCHED`, `commit_state=None`, only `prior_*`. | Low. |
+| 7 | How does the legacy adapter reach the kernel without a second state machine? | Section 9.5 mapping table plus `CallPlan`/`EvidenceBinding`; kernel owns routes and trace. | Low-medium: the adapter must be written carefully, but the mapping is complete. |
+| 8 | How many Evidence records exist? | 15 raw + 2 verified, asserted separately. | Low. |
+| 9 | Which Python version and cache identity? | 3.11 gate, 3.12/3.13 supported, `interpreter_tag` in digests, no serialization. | Low. |
+| 10 | Which JSON Schema implementation and dialect? | 2020-12, `jsonschema`/`referencing`, registry-only refs, `format` annotation-only. | Low. |
+| 11 | When may Phase A start? | Section 2.3 and 15.1: after design closure, ADR acceptance and maintainer authorization; no #197 dependency. | Low. |
 
-The one area where an implementer could diverge without careful reading is the dominance/dataflow analysis: the design fixes the rule and the diagnostics, but the algorithm has several equivalent implementations. The test plan (Section 14.5) pins the observable accept/reject behavior, which is the right level for a design contract. A second area is the exact JSON Schema subset and refinement check; the subset is listed, but the implementation must choose a validator that implements it exactly. Section 14.6 pins the expected accept/reject cases.
+## 4. Explicit evidence-honesty correction (P2-07)
 
-## 5. Residual risks and open items (not design blockers)
+The previous revision reported "204 ad-hoc assertions, 0 failures". That number is **not** evidence for this design in any of the following senses:
 
-1. **No implementation or passing Fake Host fixture exists.** This is intentional. The design is a target, not a claim.
-2. **Fixture-local files and fixture lock do not exist yet.** Section 13 pins IDs and values, but the request Schema, projection Schema, three Predicate binding Schemas, Predicate registry, Provider Host binding file and lock must be committed before acceptance. This is the main remaining implementation-phase artifact gate.
-3. **Dominator/Schema-subset implementation choices.** The design fixes behavior; equivalent implementations are allowed but must pass Sections 14.5-14.6.
-4. **Call-id correction requires care during kernel extraction.** The existing internal `len(self._calls) + 1` allocation can reuse ids after failures. The design fixes it to a monotonic sequence and requires existing legacy behavior to remain otherwise unchanged. The implementer must update both adapters and prove legacy tests still pass.
-5. **PR #15 disposition is not performed.** It requires an explicit owner decision after ADR 0004 acceptance; this revision only forbids reusing its API for v0.1.
-6. **Sequencing gate remains open.** ca-agent-next #197 is not complete. This design-only revision was made under explicit maintainer instruction and does not authorize implementation or E2E work.
-7. **Security and resource bounds remain explicit non-claims.** Trusted source only; no sandbox; no CPU/memory cap. A future untrusted/bounded requirement needs a separate design.
-8. **Independent review is still required.** This self-review cannot substitute for it; no APPROVE or freeze is implied.
+- it was not produced by CI;
+- it was not an independent review;
+- it did not exercise the proposed parser, lowerer, kernel, Schema resolver, Predicate engine or Fake Host;
+- it was a temporary local script that is not committed and cannot be reproduced from this PR;
+- it does not prove any real Owner/Provider integration.
 
-## 6. Self-assessment verdict
+The claim is therefore withdrawn from the acceptance narrative. The durable reproduction mechanism is the committed `tests/fixtures/mas_create/fixture.lock.json` required by Section 13.10, together with the test suite in Section 14. Until that lock and suite exist, this PR claims no design pass beyond document consistency.
 
-By this author self-assessment, the revised design is **implementable without inventing the key control semantics**, provided the implementer also has the pinned Owner/Provider artifacts and follows the test plan. The four P1 findings and five P2 clarifications are addressed at the design level, and the fixture data is now schema-valid against the actual pinned contracts.
+## 5. Cross-document consistency checks performed
 
-This is **not** a claim that:
+- Section numbers and cross-references resolve after the edits (0-18, 17.1 matrix, 17.5 ownership table).
+- `UseResult`/`CallRecord` field lists agree between Section 3.2 and Section 8.2.
+- `NodeSkillContract`, `SkillBindings`, `PredicateBinding` and `CapabilityBinding` signatures agree across Sections 3.3, 3.4, 3.5 and 7.4.
+- `LoweredSkillModule`/`RegisteredSkill` fields agree between Section 4.4 and Section 9.3.
+- The two Evidence counts (15 raw, 2 verified) agree across Sections 8.5, 13.6, 13.7, 14.8, 14.12 and 17.1.
+- The dedupe revision rule agrees across Sections 8.8, 9.6, 9.7, 13.9 and 17.1.
+- Phase A/Phase B language agrees across Section 2.3, Section 15, ADR 0004 and `docs/architecture.md`.
+- No section still requires ca-agent-next #197 for Phase A.
+- PR #16 remains OPEN / Draft; ADR 0004 remains Proposed; no merge, Ready, release, Tag, APPROVE or design freeze is claimed.
+- PR #15, ca-skills #105, ca-agent-next, CA-SL 1.6.0, Compiler `/2`, Owner MAS 1.6.0 and the current YAML E2E are untouched.
 
-- the design is accepted or frozen;
-- ADR 0004 is approved;
-- the implementation exists or passes;
-- the Fake Host fixture passes;
-- PR #16 is ready to merge or leave Draft;
-- the sequencing gate in Issue #13 / ca-agent-next #197 is satisfied.
+## 6. Residual risks and open items
 
-The next required step remains an independent review of the exact revised head, followed by the maintainer's decision. PR #16 stays OPEN / Draft; PR #15, ca-skills #105, the YAML E2E and all pinned external contracts remain untouched.
+1. **No implementation exists.** The design is a target; the code objects, kernel, Schema resolver, Predicate registry and Fake Host are not written.
+2. **No Fake Host acceptance pass is claimed.** The fixture-local files, N1 artifact and lock do not exist yet.
+3. **Independent review is still required.** This record cannot substitute for it.
+4. **Dominance and refinement algorithm choice.** Behavior is pinned by the accept/reject tests; the algorithms themselves are implementation choices.
+5. **Legacy extraction risk.** The extraction touches the only implemented state machine. The mitigation is the unchanged legacy suite plus kernel/conformance tests, and the call-id correction is explicitly scoped.
+6. **JSON Schema dependency adoption.** The implementation PR must add and lock `jsonschema`, `referencing` and `rfc8785`; this design PR intentionally does not change `pyproject.toml`.
+7. **Phase B remains unauthorized.** No real E2E, YAML, Owner/Provider or 5GC evidence is implied.
+8. **PR #15 disposition.** Still a maintainer decision after ADR 0004 acceptance; this revision does not touch it.
+
+## 7. Author verdict
+
+By this author self-assessment, the second revision is **implementable without inventing the key control, binding, state, kernel or phase-gate semantics**, provided the implementer also has the pinned Owner/Provider artifacts and follows the test plan. It is not a claim that the design is accepted, that ADR 0004 is approved, that the implementation or Fake Host passes, or that PR #16 is ready to merge or leave Draft. The next required step is an independent implementation-feasibility review, then an independent cross-artifact integration review, on the exact revised head, followed by the maintainer's decision.

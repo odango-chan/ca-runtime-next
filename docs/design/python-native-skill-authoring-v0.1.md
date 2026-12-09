@@ -1,35 +1,36 @@
 # Python-native Skill Authoring v0.1 - Design Proposal
 
-**Status:** Revised Draft design candidate. API freeze, ADR acceptance and implementation remain pending independent review.
+**Status:** Revised Draft design candidate (second revision). API freeze, ADR acceptance and implementation remain pending independent review.
 **Repository:** odango-chan/ca-runtime-next
 **Tracking:** Issue #13 / PR #16
-**Design revision base:** `047248cdc025bc315c79dacb546b31baa5ca4089` (PR #16 head reviewed by integration review `6255814568`)
+**Revision base for this pass:** `4ed4e459c46b0d5ed8dc8d4724f1887f4c97c23c` (PR #16 head reviewed by `6256809027` and `6256831183`)
 **Target base:** `main @ c006e773e8105eb608685bee65b8e94b13cc0992`
 **Scope:** Independent Python-native Runtime. No dependency on the current YAML E2E, ca-agent-next, ca-skills #105, the Compiler `/2` contract or the frozen CA-SL 1.6.0 artifacts.
 
 ## 0. How to read this revision
 
-This revision closes the four P1 findings and the five P2 findings of the integration review at `047248c`. It is a design-only document. It does not implement the Runtime, does not modify PR #15, does not claim a Fake Host acceptance pass, and does not change `main`.
+This second revision closes the six P1 findings and the nine P2 findings of the two independent reviews at `4ed4e45`, and corrects the project-control gate that blocked the independent implementation track. It is a design-only document. It does not implement the Runtime, does not modify PR #15, does not claim a Fake Host acceptance pass, and does not change `main`.
 
 The revision is organized so that an implementer who did not participate in the prior review can build the v0.1 Runtime from this document alone:
 
-- Sections 1-3 fix the public authoring and binding surface.
-- Section 4 fixes `Source -> Parse -> Validate -> Lower -> Register -> Execute` and the pre-import execution boundary (P1-01).
+- Sections 1-3 fix the public authoring and binding surface, including `PredicateBinding`/`SkillBindings` and the interpreter/grammar identity.
+- Section 4 fixes `Source -> Parse -> Validate -> Lower -> Register -> Execute`, the exact `LoweredSkillModule` artifact, the code-object extraction and `types.FunctionType` construction mechanism, canonical binding injection timing, and AST tamper detection (P1-01).
 - Sections 5-6 fix Node discovery, transfer, binding capture, dataflow dominance and `.pyi` generation.
-- Section 7 fixes the Schema registry and canonical resolution (P1-02).
-- Section 8 fixes per-call identity, result, commit proof and Evidence binding (P1-03).
-- Section 9 fixes the single shared execution kernel and the ownership split (P1-04).
+- Section 7 fixes the Schema registry, `SchemaLocation`, the pinned JSON Schema 2020-12 validator, and the refinement relation (P1-02, P2-01, P2-02).
+- Section 8 fixes per-call identity, the current-versus-prior mutation state split, commit proof and Evidence binding (P1-03, P1-05).
+- Section 9 fixes the single shared execution kernel, the complete kernel interface, the explicit legacy adapter contract, the ownership matrix and the shared transition table (P1-04, P2-04).
 - Sections 10-11 fix outcome, UNKNOWN, Goal, action budget and Predicate exception mapping.
 - Section 12 fixes the closed AST grammar and separates structural bounds from execution bounds.
-- Section 13 pins the MAS Create Fake Host fixture request, per-call arguments, outputs and states.
+- Section 13 pins the MAS Create Fake Host fixture request, per-call arguments, outputs, states, Evidence accounting and Host-private artifact lookup.
 - Section 14 fixes the test design and acceptance conditions.
-- Sections 15-18 fix implementation sequencing, non-goals, requirement traceability and open items.
+- Sections 15-19 fix implementation sequencing and phase gates, non-goals, requirement traceability, the Finding Closure Matrix and open items.
 
 Conventions in this document:
 
 - `MUST`, `MUST NOT`, `SHOULD` and `MAY` are requirements on the implementation.
 - "Run" means one bound Invocation execution. "Skill" means the source module plus its bound contract.
 - A "fixture" means deterministic test material committed to this repository, never a real Owner, Provider, 5GC or YAML E2E artifact.
+- "Current" means state produced by this call; "prior" means a verified mutation that the Host resolves from an earlier attempt or Run. Section 8 keeps the two namespaces separate.
 - The words "frozen" and "accepted" are not used for this design itself: this PR remains OPEN / Draft and the design is not frozen by its author.
 
 ## 1. Decision summary
@@ -58,29 +59,31 @@ The v0.1 authoring API does not expose `@procedure`, `@check`, explicit `bind=`,
 SkillSource (bytes + sha256)
   -> parse_skill            -> ParsedSkillModule
   -> validate_skill         -> ValidatedSkillModule   (no Python module was imported or executed)
-  -> lower_skill            -> LoweredSkillModule     (validated AST lowered and compiled)
-  -> register_skill         -> RegisteredSkill        (Node table + contract + Schema snapshot)
+  -> lower_skill            -> LoweredSkillModule     (validated AST rewritten + compiled to code objects)
+  -> register_skill         -> RegisteredSkill        (code objects bound to canonical constants and turned into Node callables)
   -> run_nodes              -> RunResult
 ~~~
 
-The only step that executes any part of the Skill source is `lower_skill` compiling the already validated, decorator-free, statement-restricted AST image, and `run_nodes` calling the resulting Node functions. The module is never imported with `importlib`, never has its decorators applied by Python import machinery, and never has module-level executable statements.
+The only step that executes any part of the Skill source is `register_skill` creating function objects from already compiled code, and `run_nodes` calling those functions. No step imports `procedure.py` with `importlib`, applies a decorator through Python's import machinery, runs module-level code, evaluates annotations, writes bytecode caches, or executes a module body. `lower_skill` invokes `compile()` on a validated, decorator-free, statement-restricted AST image; `compile()` parses/compiles but does not execute that image.
 
 ### 1.2 Invariants that must not be weakened
 
 1. No Capability dispatch occurs before the source has passed `validate_skill` and `register_skill`.
 2. No `run_nodes()` call can be made with a raw Python `ModuleType`, a plain function, a path, or a partially validated artifact.
-3. A `UseResult` always belongs to exactly one call id in its Run; Receipt, Commit Proof and verified Evidence always resolve back to that call id or to the explicitly documented prior mutation.
+3. A `UseResult` always belongs to exactly one call id in its Run; Receipt, Commit Proof and verified Evidence always resolve back to that call id, or to an explicitly identified prior call in `prior_*` fields. Current-attempt fields and prior-mutation fields are never mixed.
 4. A mutation that might have been dispatched never silently disappears. It either has a verified commit proof or is recorded as `OUTCOME_UNKNOWN`.
-5. A call that was not dispatched never receives a `MutationRecord`, a Receipt, a Commit Proof, or `CommitState.NOT_COMMITTED`.
+5. A call with `dispatch_state is NOT_DISPATCHED` has no current `MutationRecord`, Receipt, Commit Proof, `commit_state` or business output. It MAY carry verified `prior_*` values for a Host deduplication/reconcile resolution; those values never masquerade as the current call's mutation.
 6. After any blocker, no further Capability dispatch occurs in that Run; only terminal Nodes may execute.
 7. A Goal PASS is valid only in the latest Observation epoch and only through the shared kernel goal gate.
-8. The Node runner and the legacy `run_procedure` path use the same internal execution-state kernel; they may differ only in author API adapters.
+8. The Node runner and the legacy `run_procedure` path use the same internal execution-state kernel; they may differ only in author API adapters and in the per-adapter binding descriptors they pass to it.
 9. AST validation and source/AST limits are authoring controls, not a security sandbox and not a CPU/memory execution bound.
 10. Host remains authoritative for authorization, dispatch accounting including internal Reconcile reads, Owner proof, Receipt creation and Reconcile.
+11. Registration is process-local and interpreter-bound. No compiled or registered artifact is serialized, cached on disk or reused across Python minor versions (Section 7.11).
+12. A Predicate implementation is part of contract identity. Changing evaluator code without changing the registry digest is a binding error (Section 3.4 and Section 7.10).
 
 ## 2. Relationship to Issue #13, PR #15 and existing ADRs
 
-### 2.1 PR #15 disposition (P2-05)
+### 2.1 PR #15 disposition (P2-09)
 
 PR #15 is an executable prototype on `feat/node-runtime-slice-20261209` with a materially different authoring contract:
 
@@ -108,16 +111,36 @@ The disposition is fixed as follows:
 - ADR 0004 remains Proposed until an independent review accepts it. This document does not mark it accepted.
 - The existing `run_procedure` prototype is not migrated, removed or given a compatibility adapter. Node mode has its own `NodeSkillContract`; both modes are required to delegate to the shared kernel described in Section 9.
 
-### 2.3 Sequencing and authorization note
+### 2.3 Phase gates and authorization (P1-06)
 
-Issue #13 and ca-agent-next #197 record a sequencing gate: the YAML E2E must complete before Python-native implementation work resumes. This revision is a **design-only closure** performed under the maintainer's explicit instruction, while #197 is still OPEN. It does not start implementation, does not change `main`, and does not claim the gate is satisfied.
+The earlier revision required ca-agent-next #197 YAML end-to-end acceptance before any Python-native implementation could start. That sequencing rule is **withdrawn** by this revision. It conflated the internal Python-native deliverable with an external integration milestone and left two contradictory instructions for implementers.
 
-The following remain gated and are NOT authorized by this document:
+The project is split into two independent phases:
 
-- implementing the kernel extraction, source pipeline, Node Runtime, Predicate engine or `.pyi` generator;
-- materializing or claiming a passing MAS Create Fake Host fixture;
-- merging PR #16, marking it Ready, approving ADR 0004, releasing or tagging;
-- changing PR #15, ca-skills #105, ca-agent-next, the YAML E2E, CA-SL 1.6.0, Compiler `/2` or Owner MAS 1.6.0.
+**Phase A - independent Python-native v0.1 (this design).** After the design closes review and ADR 0004 is accepted by the maintainer, the maintainer authorizes Phase A. Phase A includes, in this repository only:
+
+1. shared `ExecutionKernel`/`PredicateEngine` extraction and legacy conformance;
+2. AST source pipeline (`SkillSource` -> parse -> validate -> lower -> register);
+3. `SchemaRegistry`/`SchemaResolver` and deterministic `.pyi` tooling;
+4. Node Runtime and `run_nodes`;
+5. the deterministic Fake Host and the committed MAS Create fixture artifacts;
+6. the internal MAS Create Fake Host acceptance suite;
+7. Linux and Windows CI on the exact head.
+
+Phase A does **not** require ca-agent-next #197, YAML E2E, ca-agent-next integration, a real Owner/Provider, OpenAMSM, a 5GC or a UE. A Phase A Fake Host PASS is an internal authoring/runtime acceptance result and MUST NOT be reported as a real E2E PASS.
+
+**Phase B - external integration.** The following remain separately gated, separately authorized and out of scope for Phase A:
+
+1. ca-agent-next integration and any YAML E2E binding;
+2. real Owner and Provider packages in a live deployment;
+3. real OpenAMSM / 5GC / UE integration;
+4. any release, tag or production-readiness claim.
+
+Phase B requires its own explicit maintainer authorization and its own acceptance evidence. Completing Phase A does not authorize or imply Phase B.
+
+Historical decision supersession: the 2026-12-09 Issue #13 comments that said implementation must wait for #197 are superseded by this section and by the Issue #13 revision recorded with this design pass. The design-only restriction during the review rounds was a review-scope rule, not a permanent project gate.
+
+The following remain not authorized by this document: merging PR #16, marking it Ready, approving or accepting ADR 0004, changing PR #15, ca-skills #105, ca-agent-next, the YAML E2E, CA-SL 1.6.0, Compiler `/2` or Owner MAS 1.6.0.
 
 ### 2.4 Scope boundary
 
@@ -263,25 +286,38 @@ The framework enums retain their existing names and values:
 
 There are no convenience properties such as `verdict.is_fail()` or `call_status.is_unknown()` in v0.1. Authors compare canonical enum members directly, for example `verdict is Verdict.FAIL` and `result.call_status is CallStatus.OUTCOME_UNKNOWN`.
 
-`UseResult` exposes framework metadata and Schema-validated business output through one read-only view:
+`UseResult` exposes framework metadata and Schema-validated business output through one read-only view. The fields are split into a **current-attempt** namespace and a **prior-mutation** namespace; the split is normative and is the single resolution of the earlier `commit_state` contradiction:
 
-- `call_id: int` - stable, Run-scoped call identity (Section 8).
+Current attempt (produced by this exact call id):
+
+- `call_id: int` - stable, Run-scoped call identity (Section 8.1).
 - `capability: Capability` - the exact canonical Capability object.
 - `effect: CapabilityEffect` - `READ` or `MUTATION`.
 - `call_status: CallStatus`.
 - `dispatch_state: DispatchState` - `NOT_DISPATCHED`, `DISPATCHED` or `PRESUMED_DISPATCHED`.
-- `commit_state: CommitState | None` - `None` for READ and for any call that was not dispatched; otherwise a verified state.
-- `receipt: Receipt | None`.
-- `commit_proof: CommitProof | None`.
-- `mutation: MutationRecord | None`.
-- `prior_mutation: MutationRecord | None`.
-- `evidence: tuple[EvidenceRef, ...]`.
-- `reason: str | None`.
-- Business output fields, as declared by the exact output SchemaRef. They are readable only when the call is `OK` and only under the path refinement rules in Section 6.5.
+- `commit_state: CommitState | None` - the verified commit state of the mutation initiated by **this call**. It is `None` for every READ and for every call with `dispatch_state is NOT_DISPATCHED`, including a deduplicated call. It is never copied from a prior mutation.
+- `receipt: Receipt | None` - the verified Receipt of this call, never a prior call's Receipt.
+- `commit_proof: CommitProof | None` - the verified proof of this call, never a prior call's proof.
+- `mutation: MutationRecord | None` - the `MutationRecord` established for this call, never a prior record.
+- `evidence: tuple[EvidenceRef, ...]` - raw Host EvidenceRef descriptors returned for this call (Section 8.5).
+- `reason: str | None` - stable machine-readable diagnostic, not a business field.
+
+Prior mutation (only when the Host resolves a deduplication/reconcile hit against an earlier attempt; otherwise all `None`):
+
+- `prior_mutation: MutationRecord | None` - the verified prior MutationRecord.
+- `prior_commit_state: CommitState | None` - the verified state of `prior_mutation`.
+- `prior_receipt: Receipt | None` - the prior verified Receipt.
+- `prior_commit_proof: CommitProof | None` - a `CommitProof` with `source is ProofSource.PRIOR_MUTATION`.
+- `prior_call_id: int | None` - `prior_receipt.call_id`; identifies the earlier call.
+- `prior_invocation_id: str | None` - `prior_receipt.invocation_id`; identifies the earlier Invocation when it differs.
+
+This split fixes P1-03: a deduplicated prior COMMITTED mutation is represented by `dispatch_state=NOT_DISPATCHED`, `call_status=FAILED`, `commit_state=None`, `mutation=None`, and `prior_commit_state=COMMITTED` with verified `prior_receipt`/`prior_commit_proof`. The earlier table row that set `commit_state=COMMITTED` on a `NOT_DISPATCHED` call is withdrawn.
+
+Business output fields, as declared by the exact output SchemaRef, are readable only when the call is `OK` and only under the path refinement rules in Section 6.5.
 
 `ctx.input` is a read-only `RequestView` that implements `Mapping[str, object]` and attribute access for declared top-level fields. Values passed as Capability arguments or Predicate bindings are deep-copied into plain JSON-compatible structures at the boundary; the read-only view exists only so Skill code cannot mutate a stored result. Predicate evaluators receive the same deep-copied, read-only validation view, never a live Host object.
 
-The names `call_id`, `capability`, `effect`, `call_status`, `dispatch_state`, `commit_state`, `receipt`, `commit_proof`, `mutation`, `prior_mutation`, `evidence`, `reason` and `output` are reserved framework names and MUST NOT be declared as business output fields.
+The names `call_id`, `capability`, `effect`, `call_status`, `dispatch_state`, `commit_state`, `receipt`, `commit_proof`, `mutation`, `prior_mutation`, `prior_commit_state`, `prior_receipt`, `prior_commit_proof`, `prior_call_id`, `prior_invocation_id`, `evidence`, `reason` and `output` are reserved framework names and MUST NOT be declared as business output fields.
 
 ### 3.3 NodeSkillContract and bound metadata
 
@@ -292,23 +328,34 @@ The names `call_id`, `capability`, `effect`, `call_status`, `dispatch_state`, `c
 class NodeSkillContract:
     event_type: str
     request_schema: SchemaRef
-    capabilities: tuple[CapabilityBinding, ...]
+    bindings: SkillBindings                 # Section 3.5: aliases + canonical objects
     predicate_registry: PredicateRegistry
     goal_predicates: tuple[PredicateRef, ...]
     max_actions: int | None
     schema_registry: SchemaRegistry
-    contract_id: str
+    contract_id: str                        # computed by build_node_skill_contract()
+
+    # Convenience read-only views; the single source of truth is `bindings`.
+    @property
+    def capabilities(self) -> tuple[CapabilityBinding, ...]: ...        # bindings.capabilities
+    @property
+    def predicate_bindings(self) -> tuple[PredicateBinding, ...]: ...   # bindings.predicates
+
+
+def build_node_skill_contract(...) -> NodeSkillContract:
+    """Validate the binding inputs, freeze SkillBindings, and compute contract_id."""
 ~~~
 
 Binding rules:
 
 - `event_type` is a non-empty string and must equal the Host-validated `Invocation.event_type`.
 - `request_schema` is a `SchemaRef` resolved through `schema_registry`; the request value MUST validate against it before any Node executes.
-- `capabilities` contains unique aliases, unique canonical `Capability` objects and unique `capability_id`/`callable_id` pairs. Each binding carries its input SchemaRef, output SchemaRef, effect, Evidence guarantees and Receipt requirement.
-- `predicate_registry` is immutable for the lifetime of a Run and resolves every `PredicateRef` used by the Skill.
-- `goal_predicates` is a non-empty tuple of unique `PredicateRef` values, each resolving to a `POSTCONDITION` contract.
+- `bindings` is a frozen `SkillBindings` (Section 3.5). It contains unique aliases, unique canonical `Capability` objects, unique `capability_id`/`callable_id` pairs, and a unique authored alias for every `PredicateRef`. Each `CapabilityBinding` carries its input SchemaRef, output SchemaRef, effect, Evidence guarantees, Receipt requirement, mutation key fields and private artifact slots.
+- `predicate_registry` is immutable for the lifetime of a Run and resolves every `PredicateRef` used by the Skill. The registry snapshot digest is part of `contract_id`.
+- `goal_predicates` is a non-empty tuple of unique `PredicateRef` values, each resolving to a `POSTCONDITION` contract and each present in `bindings.predicates`.
 - `max_actions` is `None` or a positive `int`. The effective budget is fixed in Section 10.4.
-- `schema_registry` is an immutable snapshot. `contract_id` is a stable digest over the canonical contract content (see Section 7.5).
+- `schema_registry` is an immutable snapshot. `contract_id` is a stable digest over the canonical contract content (Section 7.5), including `bindings.digest()` and `predicate_registry.snapshot_digest()`.
+- `build_node_skill_contract` MUST reject a caller-supplied `contract_id` that does not equal the recomputed digest. `register_skill` and `run_nodes` also recompute the digest; a mismatch is `CONTRACT_MISMATCH`.
 - The contract does not contain the source text, the source path, the imported Skill module, or any author-declared Schema replacement.
 
 ### 3.4 Predicate contract, registry and evaluation
@@ -330,15 +377,34 @@ class PredicateEvidenceSlot:
     capability: Capability
     guarantee: str
     value_schema: SchemaRef
+    binding_type: SchemaRef | None       # optional refinement used for typing the evaluator input
+
+
+@dataclass(frozen=True)
+class EvaluatorIdentity:
+    package: str                    # distribution or fixture package name
+    module: str
+    qualname: str
+    distribution_version: str | None
+    source_sha256: str              # exact evaluator source artifact digest
+    binding_schema_digest: str      # digest of `bindings_schema`, "" when None
+
+
+@dataclass(frozen=True)
+class PredicateBinding:
+    alias: str                      # authored name, e.g. MAS_CREATE_REQUEST_ADMITTED
+    ref: PredicateRef               # exact canonical PredicateRef
+    contract_digest: str            # digest of the resolved PredicateContract content
 
 
 @dataclass(frozen=True)
 class PredicateContract:
     ref: PredicateRef
-    phase: PredicatePhase
-    bindings_schema: SchemaRef
+    phase: PredicatePhase | None    # None is allowed only for legacy wrapped @check callables
+    bindings_schema: SchemaRef | None   # None only for the legacy adapter
     evidence_slots: tuple[PredicateEvidenceSlot, ...]
     evaluator: PredicateEvaluator
+    evaluator_identity: EvaluatorIdentity
 
 
 PredicateEvaluator = Callable[[Mapping[str, object]], Verdict]
@@ -351,31 +417,78 @@ class PredicateRegistry(Protocol):
 
 Rules:
 
-- `PredicateRef` is a typed immutable identifier, not an executable function supplied by Skill source. Duplicate or unknown references fail binding.
-- A `PRECONDITION` contract has no Evidence slots. A `POSTCONDITION` contract declares every required Evidence slot exactly once.
+- `PredicateRef` is a typed immutable identifier, not an executable function supplied by Skill source. Duplicate or unknown references fail binding. `PredicateRef.predicate_id` MUST match the exact canonical ID string; prefix matching, case folding and fuzzy lookup are forbidden.
+- A `PRECONDITION` contract has no Evidence slots. A `POSTCONDITION` contract declares every required Evidence slot exactly once. `phase is None` is permitted only for a legacy `@check` wrapper; a Node contract with `phase is None` is a binding error.
 - `ctx.precondition()` accepts only a `PRECONDITION` contract. `ctx.postcondition()` accepts only a `POSTCONDITION` contract. A phase mismatch is a binding error before evaluation.
-- The supplied keyword names MUST exactly match the properties of `bindings_schema`; missing, extra, duplicated or wrongly typed bindings fail closed before the evaluator runs.
+- When `bindings_schema` is present, the supplied keyword names MUST exactly match the properties of the schema; missing, extra, duplicated, unresolvable or wrongly typed bindings fail closed before the evaluator runs. When it is `None` (legacy only), keyword names are passed through as today.
 - For each Evidence slot, the keyword argument with the slot name MUST be a `UseResult` whose `capability is slot.capability`, whose `call_status is CallStatus.OK`, and whose Evidence contains the exact `slot.guarantee`. The evaluator receives the validated output value under that name.
 - The evaluator is trusted pure code supplied by the bound contract package, not by Skill source. It may not dispatch Capabilities, perform I/O, mutate Runtime state, or call Reconcile.
 - The evaluator MUST return exactly one `Verdict`. Exception mapping is fixed in Section 11.1: an evaluator exception becomes `Verdict.UNKNOWN` with reason `CHECK_EXCEPTION`, never `PASS` and never a known business `FAIL`.
+- `evaluator_identity` is mandatory. `PredicateRegistry.snapshot_digest()` covers every entry's `ref`, `phase`, `bindings_schema` ref+digest, Evidence slots, and `evaluator_identity` (Section 7.10). A resolved contract whose `ref` differs from the requested ref, or whose digest is not the one recorded in the `PredicateBinding`, fails binding with `PREDICATE_IDENTITY_MISMATCH`.
+- `contract_digest` in `PredicateBinding` is the SHA-256 of the canonical JSON rendering of `(ref, phase, bindings_schema, evidence_slots, evaluator_identity)`; it is part of `SkillBindings.digest()`, so an implementation change is visible in `contract_id` before a Run starts.
 
-### 3.5 C and P alias binding (P1-02)
+### 3.5 C and P alias binding, `SkillBindings` and canonical identity (P1-02)
 
-`C.NAME` and `P.NAME` are not runtime lookups. The validator resolves each source attribute to an exact bound object:
+`C.NAME` and `P.NAME` are not runtime lookups. The validator resolves each source attribute to an exact bound object through one immutable structure:
 
-- `C.NAME` resolves to one `CapabilityBinding` in `NodeSkillContract.capabilities`. Its `.capability` is the exact canonical `Capability` object; identity is checked against `contract.capabilities` and `installed_capabilities` at run binding. A string ID, a computed attribute, an alias declared only in source, or a second object with the same IDs is rejected.
-- `P.NAME` resolves to one `PredicateBinding` whose `.contract.ref` is in `predicate_registry`. A name absent from the bound predicate namespace, a stale registry snapshot, or a duplicate alias is rejected.
-- Alias rules: `^[A-Z][A-Z0-9_]*$`, unique within its namespace, not shadowed by a local assignment, and declared by the Host-bound contract. There is no fallback to a global name, module registry or dynamic `getattr`.
-- During lowering, `C.NAME` is replaced by a private constant reference to the canonical binding object, and `P.NAME` is replaced by a private constant reference to the canonical `PredicateRef`. Runtime never performs a namespace attribute lookup for C/P.
-- A source-level `from contract import C, P` line is a declaration used by the validator and by `.pyi` tooling. It is stripped before compilation; the compiled image receives bound constants from the Host. The `contract` module is not imported or executed by Runtime.
+~~~python
+@dataclass(frozen=True)
+class SkillBindings:
+    capabilities: tuple[CapabilityBinding, ...]        # source-independent order
+    predicates: tuple[PredicateBinding, ...]
+    capability_aliases: Mapping[str, CapabilityBinding]  # frozen mapping
+    predicate_aliases: Mapping[str, PredicateBinding]    # frozen mapping
+
+    def capability(self, alias: str) -> CapabilityBinding | None: ...
+    def predicate(self, alias: str) -> PredicateBinding | None: ...
+    def digest(self) -> str: ...
+
+
+def build_skill_bindings(
+    *,
+    capabilities: Iterable[CapabilityBinding],
+    predicates: Iterable[PredicateBinding],
+) -> SkillBindings: ...
+~~~
+
+Binding rules:
+
+- An alias is `^[A-Z][A-Z0-9_]*$`, at most 128 characters, and unique within its namespace. The same spelling MAY exist once in `C` and once in `P`; it is two independent namespaces.
+- A duplicate `C` alias, duplicate `P` alias, duplicate canonical `Capability` object, duplicate `capability_id`/`callable_id` pair, duplicate `PredicateRef`, or duplicate `predicate_id` is `ALIAS_DUPLICATE` / `CAPABILITY_DUPLICATE` / `PREDICATE_DUPLICATE` at contract build time. `build_skill_bindings` fails; the Run never starts.
+- `C.NAME` resolves to exactly one `CapabilityBinding`. Its `.capability` MUST be the exact canonical object (object identity) present both in the contract and in `installed_capabilities` at run binding. A string ID, a computed attribute, a locally declared alias, or a second object with the same IDs is rejected.
+- `P.NAME` resolves to exactly one `PredicateBinding`. The validator asks the registry to resolve `.ref` and requires `contract.ref == binding.ref` and `contract_digest(contract) == binding.contract_digest`. A name absent from `predicate_aliases`, a stale registry snapshot, a changed evaluator or a duplicate alias is rejected with `PREDICATE_ALIAS_UNKNOWN` / `PREDICATE_IDENTITY_MISMATCH` / `PREDICATE_REGISTRY_STALE`.
+- A local alias cannot override a canonical binding. The source may not assign to `C` or `P`, may not `import` or define another `C`/`P`, may not shadow an alias name as a Node, local variable, parameter or imported symbol, and may not construct a `CapabilityBinding`, `PredicateRef` or `PredicateBinding`. The `from contract import C, P` line is a declaration only; any other import of `contract`, any wildcard import, and any alias rebinding is rejected.
+- Alias resolution happens in `validate_skill`; the validated module records the resolved alias table digest. During lowering, each `C.NAME` is folded into the capture definition and each `P.NAME` becomes a private constant-reference slot; `register_skill` injects the exact canonical objects into the execution globals (Section 4.6). Runtime never performs a namespace attribute lookup for `C`/`P`.
+- `SkillBindings.digest()` is the SHA-256 of the sorted canonical entries `(namespace, alias, canonical identity, contract digest, binding digest)`. It is part of `contract_id` and `module_id`. A contract with the same alias names but a different canonical object, evaluator digest, schema ref or phase produces a different digest and cannot be registered against a module lowered under the earlier binding set.
+- `.pyi` generation consumes `SkillBindings` directly: `contract.pyi` emits `C`/`P` members in lexical alias order with types derived from `CapabilityBinding.output_schema` and the resolved `PredicateContract.bindings_schema`. It never invents an alias and never re-declares a Schema. Because the stub input is the frozen `SkillBindings`, generated stubs are deterministic across processes and hosts.
 
 ## 4. Source pipeline and module execution boundary (P1-01)
 
-### 4.1 Source acquisition and identity
+### 4.1 Source acquisition, limits and identity
 
 A Skill source is supplied as data, never as an already imported module.
 
 ~~~python
+class SourceOrigin(StrEnum):
+    INSTALLED_PACKAGE = "INSTALLED_PACKAGE"   # trusted package metadata selected by the Host
+    TEST_FIXTURE = "TEST_FIXTURE"             # deterministic repository test material
+
+
+@dataclass(frozen=True)
+class ParseLimits:
+    max_bytes: int = 131_072
+    max_lines: int = 4_096
+    max_ast_nodes: int = 10_000
+    max_ast_depth: int = 64
+    max_nodes: int = 128
+    max_captures: int = 256
+    max_predicate_sites: int = 512
+    max_edges: int = 1_024
+
+
+DEFAULT_PARSE_LIMITS = ParseLimits()
+
+
 @dataclass(frozen=True)
 class SkillSource:
     skill_id: str
@@ -383,7 +496,7 @@ class SkillSource:
     source_text: str
     source_sha256: str        # lowercase hex SHA-256 of the exact UTF-8 bytes
     byte_length: int
-    origin: SourceOrigin      # INSTALLED_PACKAGE or TEST_FIXTURE
+    origin: SourceOrigin
 
     @classmethod
     def from_bytes(cls, skill_id: str, data: bytes, *, origin: SourceOrigin) -> SkillSource: ...
@@ -395,18 +508,19 @@ def load_skill_source(
     skill_id: str,
     *,
     path: str,
-    max_bytes: int = 131_072,
+    limits: ParseLimits = DEFAULT_PARSE_LIMITS,
 ) -> SkillSource: ...
 ~~~
 
 Rules:
 
 - `load_skill_source` reads exactly one explicitly named file. It does not scan directories, resolve packages, execute imports, follow a package `__init__`, or discover Skills. The path is selected by the Host/loader, not by the Runtime.
-- The file is decoded as UTF-8 (a UTF-8 BOM is rejected). Source size is checked before parsing. The byte length and SHA-256 digest are part of the source identity.
-- `SkillSource.from_bytes`/`from_text` recompute the digest; a constructed `SkillSource` whose digest does not match its bytes is invalid.
+- The file is decoded as UTF-8 (a UTF-8 BOM is rejected). `byte_length`, line count and AST structure are checked against `ParseLimits` before expensive work. The byte length and SHA-256 digest are part of the source identity.
+- `SkillSource.from_bytes`/`from_text` recompute the digest; a constructed `SkillSource` whose digest does not match its bytes is invalid. `from_bytes` rejects a BOM and non-UTF-8 bytes.
+- `origin` is provenance only. `TEST_FIXTURE` sources and Schema definitions can never satisfy an `INSTALLED_PACKAGE` identity check.
 - `skill_id` is the Host-selected Skill identity from trusted package metadata, not derived from the file path or directory name.
 - The source text is the only author-controlled input to `parse_skill`. File-system and network access are not part of the pipeline.
-- `source_sha256` plus `contract_id` plus `schema_registry.digest` plus the grammar version form the Skill module identity recorded in `ValidatedSkillModule` and `RegisteredSkill`.
+- The complete module identity is `module_id = SHA-256(domain-separated: grammar_version, interpreter_tag, skill_id, source_sha256, contract_id, schema_registry.digest(), predicate_registry.snapshot_digest(), bindings.digest())`. It is recorded in `ValidatedSkillModule`, `LoweredSkillModule` and `RegisteredSkill` and re-derived at every stage.
 
 ### 4.2 Pipeline stages and signatures
 
@@ -453,14 +567,16 @@ Stage responsibilities:
 
 | Stage | Input | Output | May execute Skill code? | Key checks |
 |---|---|---|---|---|
-| Load | bytes/path | `SkillSource` | No | Size, UTF-8, digest, single file |
-| Parse | `SkillSource` | `ParsedSkillModule` | No | `ast.parse`, structural limits, syntax location |
-| Validate | `ParsedSkillModule` + contract | `ValidatedSkillModule` | No | Closed grammar, Node graph, capture/dataflow, alias resolution, Schema refs, request/Predicate bindings, `.pyi` inputs |
-| Lower | `ValidatedSkillModule` | `LoweredSkillModule` | No | AST rewrite, decorator stripping, constant injection, compile, code digest |
-| Register | `LoweredSkillModule` + contract | `RegisteredSkill` | No | Contract/source/module identity, entry, Node table, Runner binding, no raw module exposure |
-| Execute | `RegisteredSkill` + Host + Invocation | `RunResult` | Yes, through lowered Node functions only | Request/budget/identity binding checks, kernel dispatch, terminal mapping |
+| Load | bytes/path | `SkillSource` | No | Size, UTF-8, digest, single file, origin |
+| Parse | `SkillSource` | `ParsedSkillModule` | No | `ast.parse`, structural limits, syntax location, tree digest |
+| Validate | `ParsedSkillModule` + contract | `ValidatedSkillModule` | No | Closed grammar, Node graph, capture/dataflow, alias resolution, Schema refs, request/Predicate bindings, `.pyi` inputs, canonical `SkillBindings` digest |
+| Lower | `ValidatedSkillModule` | `LoweredSkillModule` | No | AST digest revalidation, deterministic rewrite, decorator/import removal, constant-slot creation, `compile()`, code-object extraction, opcode whitelist, clause checks, execution-image digest |
+| Register | `LoweredSkillModule` + contract | `RegisteredSkill` | No (creates function objects; does not run them) | Contract/source/module identity, slot binding to canonical objects, `types.FunctionType` construction, callable shape assertions, frozen namespace digest, entry, Node table |
+| Execute | `RegisteredSkill` + Host + Invocation | `RunResult` | Yes, through registered Node functions only | Request/budget/identity binding checks, kernel dispatch, terminal mapping |
 
-The text `execute` in a diagnostic or report means "call the lowered Node functions through the Node runner", never "import and run procedure.py".
+No stage executes a module body. `compile()` translates AST to code objects without running them; `types.FunctionType` creates a function object without running its body; only `run_nodes` calls the functions.
+
+The text `execute` in a diagnostic or report means "call the registered Node functions through the Node runner", never "import and run procedure.py".
 
 ### 4.3 Parsed and Validated artifacts
 
@@ -480,6 +596,7 @@ class ParsedSkillModule:
     _construction_token: object
     source: SkillSource
     tree: ast.Module
+    tree_digest: str
     diagnostics: tuple[Diagnostic, ...]   # empty when parse succeeded
 
 
@@ -493,19 +610,23 @@ class SourceSpan:
 
 @dataclass(frozen=True)
 class CaptureDef:
+    capture_id: int                       # deterministic source-order id
     node_name: str
     local_name: str
     capability: Capability
+    binding: CapabilityBinding
     output_schema: SchemaRef
     site: SourceSpan
 
 
 @dataclass(frozen=True)
 class ValidatedNode:
+    node_index: int                       # source order, 0-based
     name: str
     parameters: tuple[str, ...]           # exactly ("ctx",)
     body: tuple[ast.stmt, ...]            # validated body, decorator already detached
-    captures: tuple[CaptureDef, ...]
+    capture_ids: tuple[int, ...]
+    predicate_site_ids: tuple[int, ...]
     transfer_targets: tuple[str, ...]
     terminal_calls: tuple[str, ...]
     site: SourceSpan
@@ -530,28 +651,92 @@ class BindingFact:
 
 
 @dataclass(frozen=True)
+class PredicateSite:
+    site_id: int                          # deterministic source-order id
+    node_name: str
+    phase: PredicatePhase
+    binding: PredicateBinding
+    site: SourceSpan
+
+
+@dataclass(frozen=True)
 class ValidatedSkillModule:
     _construction_token: object
     source: SkillSource
-    module_id: str                        # digest over source + contract + schema + grammar
+    module_id: str
+    contract_id: str
+    bindings_digest: str
+    schema_registry_digest: str
+    predicate_registry_digest: str
+    grammar_version: str
+    interpreter_tag: str
+    tree_digest: str                      # digest of `tree` as validated
+    tree: ast.Module                      # deep copy; decorator-stripped, import declarations retained
     nodes: tuple[ValidatedNode, ...]
     entry: str
     graph: ControlFlowGraph
     captures: tuple[CaptureDef, ...]
+    predicate_sites: tuple[PredicateSite, ...]
     binding_facts: tuple[BindingFact, ...]
     diagnostics: tuple[Diagnostic, ...]   # empty for a valid module
 ~~~
 
-`ValidatedSkillModule` and `LoweredSkillModule` are construction-guarded:
+`ParsedSkillModule`, `ValidatedSkillModule`, `LoweredSkillModule` and `RegisteredSkill` are construction-guarded:
 
-- Each type has a private module-level sentinel field. Its `__post_init__` rejects construction without that exact sentinel object.
-- Only `validate_skill`, `lower_skill` and `register_skill` construct them.
+- Each type has a private module-level sentinel field. Its `__post_init__` rejects construction without that exact sentinel object (`_PARSE_TOKEN`, `_VALIDATE_TOKEN`, `_LOWER_TOKEN`, `_REGISTER_TOKEN`).
+- Only `parse_skill`, `validate_skill`, `lower_skill` and `register_skill` construct them.
 - A caller cannot build a `ValidatedSkillModule` from a `ModuleType`, a function, a dict, a pickle or a hand-written AST and pass it to `lower_skill`.
 - The guard is a correctness boundary, not a Python security boundary. The design does not claim that hostile in-process Python cannot subvert it; v0.1 executes only trusted source (Section 12.4).
 
-### 4.4 Registration artifact
+AST immutability and tamper detection (P1-01). Python `ast` nodes are mutable, so a frozen dataclass field does not make the tree immutable. The design therefore uses four mechanisms together:
+
+1. **Deep copy at every artifact boundary.** `validate_skill` deep-copies the parsed tree before storing or mutating it; `lower_skill` deep-copies the validated tree before rewriting; `register_skill` never sees the tree. No two stages share mutable AST nodes.
+2. **Canonical AST digest.** `tree_digest` is the SHA-256 of a deterministic AST serialization: `ast.dump(tree, annotate_fields=True, include_attributes=False)` encoded as UTF-8. `ValidatedSkillModule.tree_digest` is computed over the stored tree after validation.
+3. **Revalidation at lowering.** `lower_skill` recomputes the digest of the deep copy it is about to rewrite and requires equality with `validated.tree_digest` **before** any rewrite. A tree mutated after validation produces `AST_DIGEST_MISMATCH` and no code object. The digest check and the `compile()` call operate on the same private copy inside one synchronous function; no caller code runs between them.
+4. **Image/identity re-derivation at registration.** `register_skill` re-derives `module_id`, `contract_id`, registry digests and execution-image digest from the artifact and the supplied contract; any mismatch is `REGISTERED_SKILL_REQUIRED` / `CONTRACT_MISMATCH`.
+
+Lowering never mutates the `ValidatedSkillModule`; the validated artifact remains reusable for diagnostics and `.pyi` generation after a successful or failed lowering.
+
+### 4.4 Lowered and registered artifacts (P1-01)
 
 ~~~python
+@dataclass(frozen=True)
+class CodeSlot:
+    name: str                 # private global name, e.g. "_ca_p_0"
+    kind: str                 # "CAPABILITY" | "PREDICATE_REF" | "ENUM" | "TOKEN"
+    index: int                # deterministic slot order
+    identity: str             # canonical ID/digest used for the namespace digest
+
+
+@dataclass(frozen=True)
+class NodeCode:
+    name: str
+    code: CodeType            # unbound code object, no closure
+    capture_ids: tuple[int, ...]
+    firstlineno: int
+
+
+@dataclass(frozen=True)
+class LoweredSkillModule:
+    _construction_token: object
+    skill_id: str
+    module_id: str
+    contract_id: str
+    bindings_digest: str
+    schema_registry_digest: str
+    predicate_registry_digest: str
+    grammar_version: str
+    interpreter_tag: str
+    source_sha256: str
+    tree_digest: str                      # validated tree digest
+    lowered_tree_digest: str              # digest of the rewritten tree that was compiled
+    module_code: CodeType                 # module-level code object (no body to execute)
+    node_codes: tuple[NodeCode, ...]      # source order, exactly one per Node
+    entry: str
+    slot_table: tuple[CodeSlot, ...]
+    exec_image_digest: str
+
+
 @dataclass(frozen=True)
 class NodeHandle:
     name: str
@@ -565,22 +750,40 @@ class RegisteredSkill:
     module_id: str
     source_sha256: str
     contract: NodeSkillContract
+    contract_id: str
     schema_registry_digest: str
     predicate_registry_digest: str
+    bindings_digest: str
+    grammar_version: str
+    interpreter_tag: str
+    tree_digest: str
+    exec_image_digest: str
     entry: NodeHandle
     nodes: tuple[tuple[NodeHandle, Callable[[NodeExecutionContext], object]], ...]
     exec_namespace_digest: str
 ~~~
+
+`LoweredSkillModule` is the complete, self-contained output of lowering. It contains the compiled code objects, the slot table that still has to be bound, and every digest needed to prove that it was produced from the validated artifact and the same contract. It contains no Python function objects and no Host objects, so it cannot dispatch anything.
 
 `RegisteredSkill` is the only accepted input to `run_nodes`. It is immutable and contains:
 
 - the source identity and module identity;
 - the exact `NodeSkillContract` and its immutable Schema/registry snapshots;
 - the inferred entry Node handle;
-- the lowered, validated Node callables in a fixed order;
+- exactly one registered Node callable per validated Node, in source order;
 - the digest of the injected execution namespace.
 
-`callable` objects are never exposed to Skill source. Skill source receives only `ctx`; cross-Node access goes through `ctx._read_output` lowered calls.
+Registration is the only step that creates callables. It performs, in order:
+
+1. construction-token check;
+2. re-derive `module_id`, `contract_id`, `bindings_digest`, registry digests and `interpreter_tag`; reject any mismatch;
+3. re-derive `exec_image_digest` from `module_code`, `node_codes`, `slot_table` and `lowered_tree_digest`; reject any mismatch;
+4. build the private execution globals by resolving every `CodeSlot` to the exact canonical object from the contract (Section 4.6);
+5. create one `types.FunctionType` per `NodeCode` with `globals=exec_globals`, `name=node_name`, no defaults and no closure;
+6. assert each function's `__code__`, `__globals__`, `__defaults__`, `__closure__`, `__kwdefaults__` and `__annotations__` match the expected shape;
+7. freeze the namespace (no further writes), compute `exec_namespace_digest`, and return `RegisteredSkill`.
+
+`callable` objects are never exposed to Skill source. Skill source receives only `ctx`; cross-Node access goes through `ctx._read_output` lowered calls. `RegisteredSkill` exposes the callables to the Node runner only; `run_nodes` is the only public entry that consumes it.
 
 ### 4.5 Decorator collection: AST, not Python import
 
@@ -598,33 +801,111 @@ Consequences:
 - No Python import of `procedure.py` occurs, so `@node` is never applied by `importlib`, and a failing decorator cannot have partially executed a module.
 - The same AST is the single source of truth for Node discovery, the control-flow graph, capture dataflow and `.pyi` generation.
 
-### 4.6 Lowering and execution image
+### 4.6 Lowering, compilation and callable construction (P1-01)
 
-`lower_skill` performs only these deterministic rewrites on the validated AST:
+This subsection is the complete answer to "how does a validated Node become an executable callable without executing the Skill module?".
+
+**Step 1 - deterministic rewrites.** `lower_skill` deep-copies `ValidatedSkillModule.tree`, verifies `tree_digest`, then applies only these rewrites:
 
 | Source form | Lowered form (private, not author API) |
 |---|---|
-| `name = ctx.use(C.NAME, k=v, ...)` | `name = ctx._use(<capture_id>, k=v, ...)` |
-| `ctx.precondition(P.NAME, ...)` | `ctx._precondition(<predicate_ref>, ...)` |
-| `ctx.postcondition(P.NAME, ...)` | `ctx._postcondition(<predicate_ref>, ...)` |
+| `name = ctx.use(C.NAME, k=v, ...)` | `name = ctx._use(<capture_id>, k=v, ...)`; the `C.NAME` reference is folded into the `CaptureDef` and disappears |
+| `ctx.precondition(P.NAME, ...)` | `ctx._precondition(<predicate_site_id>, ...)` |
+| `ctx.postcondition(P.NAME, ...)` | `ctx._postcondition(<predicate_site_id>, ...)` |
 | `ctx.next(node)` | `return _NodeTransfer(<target_index>)` |
-| `ctx.succeed()` | `return _NodeTerminal(<terminal token>)` |
-| `ctx.fail(reason)` / `ctx.unknown(reason)` / `ctx.stop()` | `return _NodeTerminal(...)` |
-| `C.NAME` | private constant bound to the canonical `CapabilityBinding` |
-| `P.NAME` | private constant bound to the canonical `PredicateRef` |
+| `ctx.succeed()` | `return _NodeTerminal("SUCCEED", None)` |
+| `ctx.fail(reason)` | `return _NodeTerminal("FAIL", <reason>)` |
+| `ctx.unknown(reason)` | `return _NodeTerminal("UNKNOWN", <reason>)` |
+| `ctx.stop()` | `return _NodeTerminal("STOP", None)` |
+| `Verdict.MEMBER` / `CallStatus.MEMBER` / `CommitState.MEMBER` | `_ca_enum_<n>.MEMBER` global-slot reference |
+| `P.NAME` outside a lowered predicate call | rejected by validation; no such form exists |
 | `other_node.assignment.field` | `ctx._read_output(<capture_id>, ("field",))` |
 | `ctx.input.field` | `ctx._read_input(("field",))` |
 | `@node` decorator | removed; registration comes from the validated Node table |
-| allowed import statements | removed; names injected as constants |
+| allowed import statements | removed; the declared names are replaced by slots or are unused |
 
-The compiled execution namespace contains only:
+The rewrite never synthesizes a `FunctionDef`, `Module`, `arguments` or `comprehension` node from scratch. It mutates a deep copy of the version-native parsed tree, so the node fields always match the running interpreter (`type_params` and similar version-specific fields are preserved). This is the grammar-version boundary: lowering only edits expressions, call arguments, decorator lists, import lists and statement tails.
 
-- the lowered Node functions (plain functions, no decorators);
-- immutable bound constants for `C`/`P` references, enum members used by the source, and Node target handles;
-- `__name__` set to `SkillSource.module_name`;
-- a minimal `__builtins__` mapping that does not expose `open`, `eval`, `exec`, `compile`, `__import__`, `getattr`, `setattr`, `vars`, `globals`, `locals`, `breakpoint`, `input` or subprocess/network helpers.
+**Step 2 - assemble the execution image.** The lowered tree body contains only the Node `FunctionDef`s in source order. Docstrings and module-level statements are already rejected by validation; lowering additionally clears `decorator_list`, `returns`, every `arg.annotation` and every default. The resulting `ast.Module` is the only thing that reaches `compile()`.
 
-The minimal builtins map is a defense-in-depth measure for trusted code, not a sandbox claim. Node functions receive `ctx` as their only parameter and no HostPort reference.
+**Step 3 - compile without executing.**
+
+~~~python
+module_code = compile(
+    lowered_tree,
+    filename=f"<skill:{source.skill_id}>",
+    mode="exec",
+    flags=0,
+    dont_inherit=True,
+    optimize=2,
+)
+~~~
+
+`compile()` translates the tree to code objects. It does not run the module body, does not apply decorators, does not evaluate annotations, does not import anything and does not write a `__pycache__` entry. `dont_inherit=True` prevents caller `__future__` flags from changing semantics.
+
+**Step 4 - extract exactly the Node code objects.** The module code object's `co_consts` is scanned for `types.CodeType` values. Because the grammar rejects classes, nested functions, lambdas and comprehensions, and decorators/defaults/annotations are cleared, the only nested code objects are the Node bodies. Lowering requires:
+
+- number of nested code objects equals the number of validated Nodes (`EXEC_IMAGE_INVALID` otherwise);
+- their order and `co_name` equal the validated Node order and names;
+- `co_argcount == 1`, `co_posonlyargcount == 0`, `co_kwonlyargcount == 0`, `co_varnames[0] == "ctx"`;
+- `co_flags` has none of `CO_VARARGS`, `CO_VARKEYWORDS`, `CO_GENERATOR`, `CO_COROUTINE`, `CO_ASYNC_GENERATOR`, `CO_NESTED`;
+- `co_freevars == ()` and `co_cellvars == ()` (no closures, no cells);
+- `co_consts` contains no `CodeType` other than the Node bodies;
+- every `LOAD_GLOBAL`/`STORE_GLOBAL`/`DELETE_GLOBAL`/`LOAD_NAME`/`STORE_NAME`/`DELETE_NAME` operand in every code object is a declared slot name or `__name__`; any other global access is `EXEC_IMAGE_INVALID`;
+- no `IMPORT_NAME`, `IMPORT_FROM`, `IMPORT_STAR`, `LOAD_BUILD_CLASS`, `EXEC_STMT`-equivalent or `SETUP_*` opcode appears.
+
+**Step 5 - assemble `LoweredSkillModule`.** The slot table is built in deterministic order: predicate sites by ascending `site_id`, enum classes in first-use order (`Verdict`, `CallStatus`, `CommitState`, each at most once), tokens in first-use order. `exec_image_digest` is the SHA-256 of a domain-separated encoding of `grammar_version`, `interpreter_tag`, `tree_digest`, `lowered_tree_digest`, `module_id`, the slot table and, for each node code, `(co_name, co_code, co_consts, co_names, co_varnames, co_flags)`. It never depends on `repr`, object addresses or dict iteration order.
+
+**Step 6 - inject canonical bindings at registration, not at lowering.** Lowering does not need the contract object; it needs only the immutable binding snapshot recorded by validation (`bindings_digest`, slot identities). `register_skill(lowered, contract=...)` performs the injection:
+
+| Slot kind | Bound value |
+|---|---|
+| `PREDICATE_REF` | the exact canonical `PredicateRef` from `contract.bindings` |
+| `CAPABILITY` | the exact canonical `CapabilityBinding` object (only emitted if a future grammar keeps a direct C reference; no v0.1 source does) |
+| `ENUM` | the exact enum class `Verdict` / `CallStatus` / `CommitState` |
+| `TOKEN` | the private `_NodeTransfer` / `_NodeTerminal` classes |
+
+The execution globals are a fresh private `dict` containing exactly:
+
+- `__name__` = `SkillSource.module_name`, `__doc__` = `None`, `__package__` = `""`;
+- `__builtins__` = a fresh empty `dict` (the grammar's allowed builtins are none; `True`, `False`, `None` are keywords);
+- the slot entries above, bound by identity to the canonical objects;
+- nothing else. There is no `HostPort`, no kernel, no `ctx`, no `os`, no `sys`, no import machinery.
+
+Then one callable per Node is created:
+
+~~~python
+function = types.FunctionType(
+    node_code.code,
+    exec_globals,
+    name=node_code.name,
+    argdefs=None,
+    closure=None,
+)
+~~~
+
+`FunctionType` creates a function object; it does not execute the body. Registration asserts `function.__code__ is node_code.code`, `function.__globals__ is exec_globals`, `function.__defaults__ is None`, `function.__closure__ is None`, `function.__kwdefaults__ is None` and `function.__annotations__ == {}`. After the last function is created, `exec_globals` is never mutated again; `exec_namespace_digest` is computed from the slot table and canonical identities, not from object addresses.
+
+**Step 7 - annotations, defaults and decorators.**
+
+- Node parameter and return annotations are rejected by the validator (`NODE_SIGNATURE_INVALID`); they are not evaluated. Lowering also clears any annotation field defensively.
+- Default values, keyword-only parameters, positional-only markers, `*args` and `**kwargs` are rejected. No default is ever evaluated at registration.
+- `@node` is the only accepted decorator and it is removed from the AST before compilation. No decorator is applied by `importlib` or by `types.FunctionType`.
+- Because annotations and defaults are gone, creating the function object cannot invoke author code.
+
+**Step 8 - why module-level code, decorator side effects and Skill-module imports cannot happen.**
+
+1. The module is never passed to `importlib`, `runpy`, `exec()` or `eval()`. `compile()` does not execute.
+2. The lowered tree has no module-level statements other than Node definitions; validation rejects any other module-level node before lowering.
+3. No decorator survives to compilation; `node` is a static declaration consumed by the validator.
+4. No annotation or default expression survives to compilation, so function-object creation evaluates no author expression.
+5. `procedure.py` and `contract.py` never enter `sys.modules`; a test asserts `"procedure" not in sys.modules` and `"contract" not in sys.modules` after the full pipeline.
+6. No `.pyc` is produced; a test asserts the source directory is unchanged after parse/validate/lower/register.
+7. `__builtins__` is empty, so even an unexpected lowered global call has nothing to resolve except the declared slots.
+
+These are correctness guarantees for trusted source, backed by tests. They are not a sandbox claim (Section 12.4).
+
+**Step 9 - alternative considered: AST interpreter.** A pure interpreter was considered and rejected for v0.1. It would introduce a second execution semantics for expressions, comparisons, attribute access and exception behavior, and the Node runner would then have to reproduce CPython semantics for every accepted form. Compiling the closed, validated subset keeps exact Python evaluation semantics for the allowed expressions while the grammar and the opcode-level image check keep the same pre-execution guarantee. The interpreter alternative does not remove any validation requirement; it only adds a semantics-maintenance burden. If a future requirement needs bounded execution or untrusted source, a separate instrumented interpreter or an OS isolation boundary must be designed (Section 12.3).
 
 ### 4.7 `run_nodes` entry contract
 
@@ -645,10 +926,12 @@ Before the first Node executes, `run_nodes` MUST perform these binding checks an
 3. `invocation.request` is a JSON-object-compatible mapping validated against `registered.contract.request_schema`; invalid request is a binding error, not a Run failure.
 4. `invocation.action_budget` is a positive `int`; `contract.max_actions` is `None` or a positive `int`; the effective budget is computed as in Section 10.4.
 5. Every `CapabilityBinding.capability` in the contract is present by object identity in `installed_capabilities`.
-6. Capability aliases, `capability_id` values and `callable_id` values are unique.
-7. Every `goal_predicates` ref resolves to a `POSTCONDITION` contract and is unique.
+6. Capability aliases, `capability_id` values and `callable_id` values are unique; `SkillBindings.digest()` equals `registered.bindings_digest`.
+7. Every `goal_predicates` ref resolves to a `POSTCONDITION` contract, is unique, and is present in `contract.bindings.predicates`.
 8. The contract `schema_registry.digest()` and `predicate_registry.snapshot_digest()` equal `registered.schema_registry_digest` and `registered.predicate_registry_digest`, and all three equal the values folded into `registered.module_id`.
-9. The Node table contains exactly the validated Nodes, the entry exists, and every transfer target is present.
+9. `registered.interpreter_tag == current_interpreter_tag()` and `registered.grammar_version == GRAMMAR_VERSION`; a mismatch is `BINDING_ERROR:INTERPRETER_MISMATCH` before any Node runs.
+10. The Node table contains exactly the validated Nodes, the entry exists, and every transfer target is present.
+11. `registered.exec_namespace_digest` is re-derived from the Node table and contract; a mismatch means the registered artifact was tampered with (`EXEC_IMAGE_INVALID`).
 
 `run_nodes` MUST reject a raw `ModuleType`, a `FunctionType`, a path string, a `ValidatedSkillModule`, a `LoweredSkillModule`, or any object that does not carry the `RegisteredSkill` token. There is no compatibility overload that accepts a module. The PR #15 `run_nodes(ModuleType, ...)` signature is not supported in v0.1.
 
@@ -671,6 +954,8 @@ Consequently, the following are rejected before execution, not merely discourage
 
 Imports are declarations only: the validator checks the exact module and names, then lowering removes the import and injects canonical bound constants. Python's import machinery is not invoked for `procedure.py` or `contract.py`.
 
+Enforcement is layered, not merely documented: validation rejects the module-level node; lowering compiles a tree that contains only `FunctionDef`s; registration creates functions from code objects and never runs a module body. A test asserts that no module-level assignment, no decorated callable, no imported Skill module and no `sys.modules` entry exist after the full pipeline.
+
 ### 4.9 Pipeline diagnostics
 
 All static failures are reported as located `Diagnostic` records and raise one `SkillValidationError` carrying them. The run never starts. Representative codes:
@@ -688,14 +973,19 @@ All static failures are reported as located `Diagnostic` records and raise one `
 | `NODE_FALLTHROUGH` | Validate | A path can leave a Node without transfer or terminal call |
 | `TRANSFER_TARGET_INVALID` | Validate | Target is not a direct Node in the same source |
 | `CAPABILITY_ALIAS_UNKNOWN` / `CAPABILITY_IDENTITY_MISMATCH` | Validate | `C.NAME` not bound or not canonical |
-| `PREDICATE_ALIAS_UNKNOWN` / `PREDICATE_PHASE_MISMATCH` | Validate | `P.NAME` not bound or wrong phase |
+| `ALIAS_DUPLICATE` / `CAPABILITY_DUPLICATE` / `PREDICATE_DUPLICATE` | Contract build | Duplicate alias, Capability or PredicateRef |
+| `PREDICATE_ALIAS_UNKNOWN` / `PREDICATE_PHASE_MISMATCH` / `PREDICATE_IDENTITY_MISMATCH` / `PREDICATE_REGISTRY_STALE` | Validate | `P.NAME` unbound, wrong phase, changed evaluator/contract digest, stale registry |
 | `SCHEMA_REF_UNKNOWN` / `SCHEMA_FIELD_UNKNOWN` / `SCHEMA_TYPE_MISMATCH` | Validate | Schema resolution or field/type failure |
+| `SCHEMA_LOCATION_AMBIGUOUS` / `SCHEMA_UNSUPPORTED_KEYWORD` / `SCHEMA_DIALECT_UNSUPPORTED` | Validate | Ambiguous nested location, unsupported keyword for static typing, non-2020-12 dialect |
+| `SCHEMA_REFINEMENT_REJECTED` / `SCHEMA_REFINEMENT_UNPROVABLE` | Contract build | Fixture Schema relaxes or cannot be proven to refine its base |
+| `SCHEMA_URI_FORBIDDEN` / `SCHEMA_REMOTE_REF_FORBIDDEN` | Contract build / resolve | Remote or unauthorized Schema URL |
 | `BINDING_NOT_DOMINATING` / `BINDING_AMBIGUOUS` / `BINDING_STATUS_UNAVAILABLE` | Validate | Capture/dataflow failure |
 | `CAPABILITY_ARGUMENT_INVALID` | Validate / pre-dispatch | Argument mismatch against input Schema |
 | `EVALUATOR_UNTRUSTED_IMPORT` | Validate | Predicate evaluator not from bound registry |
-| `EXEC_IMAGE_INVALID` | Lower | Compiled image digest/symbol mismatch |
+| `AST_DIGEST_MISMATCH` | Lower | Validated AST changed between validation and lowering |
+| `EXEC_IMAGE_INVALID` | Lower | Compiled image digest/symbol/opcode mismatch |
 | `REGISTERED_SKILL_REQUIRED` / `RAW_MODULE_REJECTED` | Execute | Entry contract violation |
-| `CONTRACT_MISMATCH` / `BUDGET_INVALID` / `CAPABILITY_NOT_INSTALLED` | Execute binding | Pre-run binding failure |
+| `CONTRACT_MISMATCH` / `BUDGET_INVALID` / `CAPABILITY_NOT_INSTALLED` / `INTERPRETER_MISMATCH` | Execute binding | Pre-run binding failure |
 
 Static diagnostics are fail-closed. The Runtime never downgrades a static error to a runtime branch.
 
@@ -986,14 +1276,16 @@ Generation rules:
 
 - Output is deterministic: stable ordering by source order for Nodes, lexical order for aliases, exact schema digests in a header comment.
 - Types are derived from the resolved JSON Schemas: `string -> str`, `integer -> int`, `number -> float`, `boolean -> bool`, `array -> tuple[...]` or `list[...]` per declared item type, `object` with closed properties -> `TypedDict`, enum/const -> `Literal`, required/optional -> `NotRequired`.
+- Nested fields are typed from their `SchemaLocation`, not from a new `SchemaRef`. For example, `decoded.header.pduSessionIdentity` is typed by `SchemaLocation(<NAS Decode output ref>, "/properties/header/properties/pduSessionIdentity")` and emits `int`; `create_context.context` is typed by the SC-context projection's `context` location and emits the projection `TypedDict`. An inline field with `FieldStatus.OPEN` emits `Mapping[str, object]` and cannot be used for business `PASS` logic without a refinement.
+- The stub header records the root `SchemaRef` plus the digest of every resolved location used; a base Schema digest change invalidates the stub.
 - `UseResult[T]` exposes framework metadata plus the typed business fields of `T`. It does not create a second Schema definition; it is a view over the canonical SchemaRef.
 - `.pyi` generation is a tooling step, never a runtime import. Drift is detected by regenerating and comparing bytes in CI. A mismatch fails the check; it does not affect Run behavior.
 - Generated stubs MUST NOT include invented fields, duplicate Schema content for canonical objects, or definitions that contradict `SchemaRegistry`.
 - `generate_contract_stub(contract, resolver) -> str` and `generate_skill_stub(validated, *, contract, resolver) -> str` are the fixed tooling entry points. They do not require an imported module.
 
-## 7. Schema registry and canonical resolution (P1-02)
+## 7. Schema registry, nested locations and canonical resolution (P1-02, P2-01, P2-02)
 
-### 7.1 SchemaRef and SchemaDefinition
+### 7.1 SchemaRef, SchemaDefinition and dialect
 
 ~~~python
 @dataclass(frozen=True, order=True)
@@ -1013,6 +1305,7 @@ class SchemaDefinition:
     ref: SchemaRef
     origin: SchemaOrigin
     canonical_uri: str          # the published $id
+    dialect: str                # exactly "https://json-schema.org/draft/2020-12/schema"
     digest: str                 # lowercase sha256 of RFC 8785-canonical JSON bytes
     document: Mapping[str, object]   # immutable/config-frozen JSON Schema mapping
 ~~~
@@ -1021,6 +1314,7 @@ Rules:
 
 - Identity is `(schema_id, version)` and nothing else. A display name, file path or Python class is not an identity.
 - `canonical_uri` MUST equal the published `$id` and MUST contain the same version. `resolve_named` is a bounded convenience lookup over the same registry; it is not an alternate identity.
+- `dialect` MUST be exactly JSON Schema 2020-12. A document with another `$schema`, no `$schema` in a pinned canonical source, or a dialect keyword set outside 2020-12 is `SCHEMA_DIALECT_UNSUPPORTED` at registry construction.
 - Resolution is exact. `latest`, version ranges, fallback to `main`, and "first matching name" are forbidden.
 - The `document` is immutable (a frozen mapping view or a deep-frozen structure). A Skill cannot mutate a Schema, replace a definition at runtime, or register a new Schema during a Run.
 - `digest` is computed over canonical JSON bytes, not Python `repr` or YAML whitespace.
@@ -1041,32 +1335,89 @@ class SchemaRegistry:
     def entries(self) -> tuple[SchemaDefinition, ...]: ...
 
     def digest(self) -> str: ...
+
+    def resource_uris(self) -> frozenset[str]: ...
 ~~~
 
 - The registry is immutable after construction. There is no `register()` method on a live registry.
-- `digest()` is the SHA-256 of the sorted canonical `(ref, origin, digest)` entries. It is part of `NodeSkillContract.contract_id` and `ValidatedSkillModule.module_id`.
+- `digest()` is the SHA-256 of the sorted canonical `(ref, origin, dialect, digest)` entries. It is part of `NodeSkillContract.contract_id` and `ValidatedSkillModule.module_id`.
 - Unknown ref, unknown canonical URI and duplicate conflict are binding errors, never a default Schema.
 - A registry MAY be assembled from pinned Owner/Provider package Schemas and fixture-local Schemas, but the origin of every entry is explicit.
+- `resource_uris()` is the complete set of absolute URIs that `$ref` may target. It is the allowlist passed to the JSON Schema referencing layer; nothing outside it can be loaded (Section 7.9).
 
-### 7.3 SchemaResolver
+### 7.3 SchemaLocation and nested inline schemas
+
+The pinned Provider NAS Decode output has inline `header`, `projection` and `qosRules.items` objects; the pinned Owner `SC.CREATE_SM_CONTEXT` input has an inline `sNssai` object. Those inline schemas have no independent `$id`, so they cannot be represented as a `SchemaRef`. `field_schema(ref) -> SchemaRef` is therefore replaced by a typed location.
 
 ~~~python
+@dataclass(frozen=True)
+class ValidationErrorView:
+    instance_path: str       # JSON-Pointer-like path inside the value
+    keyword: str
+    message: str
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    valid: bool
+    errors: tuple[ValidationErrorView, ...] = ()
+
+
+@dataclass(frozen=True, order=True)
+class SchemaLocation:
+    root: SchemaRef          # exact canonical root identity; never changes
+    pointer: str = ""        # RFC 6901 JSON Pointer; "" is the root schema
+
+    def child(self, token: str) -> "SchemaLocation":
+        """Append one RFC 6901 reference token with ~0/~1 escaping."""
+
+
+@dataclass(frozen=True)
+class ResolvedSchema:
+    location: SchemaLocation
+    declaring_ref: SchemaRef          # document that actually declares the resolved node
+    schema: Mapping[str, object]      # immutable resolved subschema ($ref transparent)
+
+
+class FieldStatus(StrEnum):
+    DECLARED = "DECLARED"
+    ABSENT = "ABSENT"
+    OPEN = "OPEN"                # inside an object that admits unknown properties
+    AMBIGUOUS = "AMBIGUOUS"      # union/allOf branches disagree
+    UNSUPPORTED = "UNSUPPORTED"  # keyword cannot be statically typed
+
+
+@dataclass(frozen=True)
+class FieldLookup:
+    status: FieldStatus
+    location: SchemaLocation | None
+
+
 class SchemaResolver(Protocol):
     def resolve(self, ref: SchemaRef) -> SchemaDefinition: ...
 
-    def validate(self, ref: SchemaRef, value: object) -> ValidationResult: ...
+    def locate(self, location: SchemaLocation) -> ResolvedSchema: ...
 
-    def field_schema(self, ref: SchemaRef, path: tuple[str, ...]) -> SchemaRef | None: ...
+    def field_schema(self, parent: SchemaLocation, name: str) -> FieldLookup: ...
+
+    def item_schema(self, parent: SchemaLocation) -> FieldLookup: ...
+
+    def validate(self, location: SchemaLocation, value: object) -> ValidationResult: ...
+
+    def digest(self) -> str: ...
 ~~~
 
-The v0.1 implementation is `RegistrySchemaResolver(registry)`, constructed inside `validate_skill`/`register_skill` from `NodeSkillContract.schema_registry`. It performs:
+Resolution rules:
 
-- exact ref resolution;
-- structural validation for the JSON Schema subset used by v0.1: `type`, `properties`, `required`, `additionalProperties`, `enum`, `const`, `items`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`, `oneOf`, `anyOf`, `$ref` within the same registry;
-- declaration of which paths are closed and which are open/generic;
-- refinement checks for fixture-only Predicate Schemas (Section 7.6).
-
-A `SchemaResolver` snapshot is immutable for the Run. `run_nodes` does not accept a caller-supplied resolver that could differ from the one recorded in `RegisteredSkill`.
+- `root` locks the version. Every location is resolved against exactly the document registered for `(root.schema_id, root.version)`; a pointer can never cross into a different version of the same `$id`.
+- `pointer` is RFC 6901 with `~0`/`~1` escaping. `""` addresses the root. `SchemaLocation.child("sNssai")` is deterministic and is the only way the validator builds a nested location.
+- `locate` walks the pointer token by token. At each step, if the current subschema is a `$ref` object (possibly with annotation-only keys `title`, `description`, `$comment`), the resolver dereferences it in place and continues the remaining pointer in the referenced schema. `ResolvedSchema.declaring_ref` records which registered document declared the final node. This makes `$ref` transparent while preserving one canonical root identity.
+- `$ref` MUST resolve to a document in `resource_uris()` or to a local pointer in the same document. A remote URL, a file path, an unregistered `urn:` or a different registry snapshot is `SCHEMA_URI_FORBIDDEN` / `SCHEMA_REMOTE_REF_FORBIDDEN`. `$ref` chains are bounded to 16 dereferences and must be acyclic.
+- `$anchor`, `$dynamicRef`, `$recursiveRef` and `unevaluatedProperties` are not supported for static field typing in v0.1 and produce `SCHEMA_UNSUPPORTED_KEYWORD` when a source read depends on them. They are not silently ignored.
+- `field_schema(parent, name)` returns `DECLARED` with the child location only when the property is declared exactly once and the parent object is statically known. It returns `OPEN` when the parent admits unknown properties, `ABSENT` when the property is known not to exist, `AMBIGUOUS` when `oneOf`/`anyOf`/`allOf` branches declare it with incompatible schemas, and `UNSUPPORTED` when the keyword set prevents a proof. No case is guessed.
+- An inline object is represented by `SchemaLocation(root=<output ref>, pointer="/properties/header")`; it is never assigned a synthetic canonical `SchemaRef`. This is the rule that prevents inventing Schema identities for nested fields.
+- `validate(location, value)` validates the value against the resolved subschema using the same validator and dialect as the root. The root registry entry and the resolved sub-location both contribute to the error path.
+- A `SchemaLocation` is immutable, hashable and part of every diagnostic; two locations are equal iff `(root, pointer)` are equal. `.pyi` tooling consumes the location's resolved schema (Section 6.7).
 
 ### 7.4 Capability input and output Schemas
 
@@ -1088,6 +1439,7 @@ class CapabilityBinding:
     evidence_guarantees: tuple[str, ...]
     receipt_required: bool
     mutation_key_fields: tuple[str, ...] | None
+    private_artifact_slots: tuple[str, ...] = ()   # Host-side only; never author arguments
 ~~~
 
 Rules:
@@ -1097,14 +1449,14 @@ Rules:
 - `evidence_guarantees` lists the Host guarantees the Capability may produce. A Predicate Evidence slot naming a guarantee not listed here is a binding error.
 - `receipt_required` is true for MUTATION and false for READ. A MUTATION with no verified Receipt/Commit Proof after possible dispatch is handled by the kernel, not silently accepted.
 - `mutation_key_fields` is present for Owner MUTATION bindings according to the Owner contract; Runtime does not invent it.
+- `private_artifact_slots` names Host-private material slots (for example `n1_sm`) that the Host injects on its side. The names are advisory metadata for the Host binding and are never added to `ctx.use` arguments, the request, the `CallRecord.arguments_digest` or any Skill-visible object (Section 13.11).
 - `ctx.use` derives READ versus MUTATION from this binding; the author never chooses a stage keyword.
 
 ### 7.5 Request Schema and contract identity
 
-- `NodeSkillContract.request_schema` is an exact `SchemaRef` resolved before any Node executes.
-- The Invocation request MUST be a JSON-object-compatible mapping. It is validated structurally against the request Schema. A dataclass instance is not accepted in Node mode; the Host adapter converts trusted typed ingress into a mapping before binding, or rejects the binding.
-- `contract_id` is the SHA-256 over: event type, request SchemaRef + digest, each CapabilityBinding (alias, capability IDs, effect, input/output refs, guarantees, receipt requirement, mutation key fields), Predicate registry snapshot digest, goal PredicateRefs, `max_actions`, and SchemaRegistry digest.
-- `ValidatedSkillModule.module_id` adds the source digest and grammar version. Any change to source, contract, registry or grammar changes the module identity.
+- `NodeSkillContract.request_schema` is an exact `SchemaRef` located through `SchemaResolver.resolve`, then validated. The Invocation request MUST be a JSON-object-compatible mapping. It is validated against that root location. A dataclass instance is not accepted in Node mode; the Host adapter converts trusted typed ingress into a mapping before binding, or rejects the binding.
+- `contract_id` is the SHA-256 over: event type, request SchemaRef + digest, `SkillBindings.digest()`, Predicate registry snapshot digest, goal PredicateRefs, `max_actions`, and SchemaRegistry digest. `SkillBindings.digest()` already covers every CapabilityBinding, alias, PredicateBinding, Predicate contract digest and evaluator identity, so a Capability or Predicate change cannot keep the same `contract_id`.
+- `ValidatedSkillModule.module_id` adds `grammar_version`, `interpreter_tag`, `skill_id` and the source digest. Any change to source, contract, registry, binding set, grammar or interpreter identity changes the module identity.
 - `RegisteredSkill` records both digests. `run_nodes` re-derives them and rejects a mismatch. There is no "close enough" version match.
 
 ### 7.6 Fixture-local Schemas and Predicate binding Schemas
@@ -1118,10 +1470,10 @@ A fixture may add `FIXTURE`-origin Schemas, for example:
 Rules:
 
 - `FIXTURE` `schema_id` values MUST start with `urn:ca-runtime-next:fixture:`. A fixture Schema cannot claim an Owner/Provider canonical URI.
-- A refinement Schema MUST declare, in its own metadata block, the canonical SchemaRef it refines and the exact digest of that base. The resolver checks that the base resolves and the digest matches.
-- A refinement MUST NOT remove a required property, change a property type incompatibly, relax a `const`/`enum`, or increase `additionalProperties`. It may add required fields and narrow types/enums. The resolver rejects a relaxing refinement.
-- A Predicate `bindings_schema` is itself a `SchemaRef`. It may reference canonical Schemas and refinement Schemas. It MUST type every property that the evaluator consumes; a binding property whose value is an open object cannot be used for business PASS logic unless refined.
-- Predicate Evidence slot `value_schema` MUST be the exact output Schema of the producing Capability, or a narrower refinement of it with the base digest recorded.
+- A refinement Schema MUST declare, in its own metadata block, the canonical SchemaRef it refines, the exact digest of that base, and the base location when it refines a nested object. The resolver checks that the base resolves and the digest matches.
+- A refinement MUST satisfy Section 7.8. It cannot remove a required property, change a property type incompatibly, relax a `const`/`enum`, widen a numeric/string/array bound, or increase `additionalProperties`.
+- A Predicate `bindings_schema` is itself a `SchemaRef`. It may reference canonical Schemas, `SchemaLocation`-typed nested objects and refinement Schemas. It MUST type every property that the evaluator consumes; a binding property whose value is an open object cannot be used for business PASS logic unless refined.
+- Predicate Evidence slot `value_schema` MUST be the exact output Schema of the producing Capability, or a narrower refinement of it with the base digest recorded. `binding_type`, when present, is the refinement used to type the evaluator input and must refine `value_schema`.
 - Fixture Schemas, Predicate registries and Provider Host bindings are implementation artifacts. They MUST be materialized in the repository and hash-locked in the fixture lock before any acceptance is claimed; this design revision pins their IDs and semantics, not their final file blobs.
 
 ### 7.7 Validation order
@@ -1131,10 +1483,67 @@ For one `ctx.use(parent)` call:
 1. The validator has already resolved `C.NAME` to the canonical `CapabilityBinding`.
 2. The kernel re-checks that the binding's `Capability` is the same object declared in the contract and installed by the Host.
 3. The kernel validates supplied keyword arguments against `input_schema` before dispatch. Missing required, extra, wrongly typed, unresolved `$ref` or unusable values fail closed and do not reach the Host.
-4. The Host independently validates authorization, scope and arguments against its authoritative contract. Host may materialize Schema defaults and derive the mutation key.
+4. The Host independently validates authorization, scope and arguments against its authoritative contract. Host may materialize Schema defaults, resolve its private artifact slot and derive the mutation key.
 5. The Host validates the Provider/Owner result against `output_schema` before returning it.
 6. The kernel performs a defensive result-Schema check before exposing `UseResult.output`. If the Host returned a value that violates the exact output Schema, the Run is `UNRESOLVED` with `HOST_OUTPUT_INVALID`; for a MUTATION the verified MutationRecord/Receipt is preserved and no business output is exposed.
-7. Static field accesses in source were already validated at step 1; runtime re-checks that any exposed field was declared.
+7. Static field accesses in source were already validated at step 1 against `SchemaLocation`s derived from the same root; runtime re-checks that any exposed field was declared.
+
+### 7.8 Schema refinement relation (P2-02)
+
+A fixture Schema is accepted only when it is provably a **refinement** (a narrower set of valid instances) of its declared base. The checker returns one of `PROVEN`, `REJECTED` or `UNPROVABLE`; only `PROVEN` is accepted. `REJECTED` and `UNPROVABLE` both fail binding with `SCHEMA_REFINEMENT_REJECTED` / `SCHEMA_REFINEMENT_UNPROVABLE`. The checker never falls back to "try it and see" and never ignores a keyword it does not understand.
+
+| Keyword | Allowed refinement | Rejected / unprovable |
+|---|---|---|
+| `type` | fixture type set ⊆ base type set; `integer` ⊆ `number` | adding a type, switching to an unrelated type |
+| `enum` / `const` | fixture enum ⊆ base enum; identical or narrower `const` | adding a value; different `const` |
+| `required` | fixture required ⊇ base required | removing a required property |
+| `properties` | each base property refined recursively; a new property is allowed only when the base admits additional properties | changing a base property incompatibly; adding a property that the base forbids |
+| `additionalProperties` | `false` refines `true` or a schema; a schema refines `true` | `true` where base has `false`; a schema that does not refine the base schema |
+| `minimum` / `maximum` / `exclusiveMinimum` / `exclusiveMaximum` | fixture interval ⊆ base interval | widening any bound |
+| `multipleOf` | base `multipleOf` divides fixture `multipleOf` | any other change |
+| `minLength` / `maxLength` | `minLength` increased, `maxLength` decreased | widening |
+| `pattern` | byte-identical pattern only | any pattern change (regex containment is not decided) |
+| `items` / `prefixItems` | item schemas refined recursively; tuple arity preserved | removing a tuple position; widening item schemas |
+| `minItems` / `maxItems` / `uniqueItems` | `minItems` increased, `maxItems` decreased, `uniqueItems` false→true | widening |
+| `oneOf` / `anyOf` / `allOf` | byte-identical keyword value | any structural change (a sub-union proof is out of scope) |
+| `not`, `if`/`then`/`else`, `dependentSchemas`, `dependentRequired`, `propertyNames`, `contains` | byte-identical keyword value | any change |
+| `format` | annotation only; ignored | using `format` as a refinement or assertion |
+| `title`, `description`, `$comment`, `examples`, `deprecated`, `readOnly`, `writeOnly` | annotation only; ignored | (none) |
+| `$id`, `$schema`, `$ref` | `$ref` may point at the declared base or a registry document; metadata may add provenance | changing `$id`/dialect; a `$ref` that escapes the registry |
+| any other keyword | none | `UNPROVABLE` |
+
+Additional rules:
+
+- The relation is computed over the `ResolvedSchema` pair at the declared base location and the fixture root. Nested objects are checked recursively with a visited-pair set to terminate on shared `$ref`s.
+- The refinement metadata block is part of the fixture Schema and is recorded in the fixture lock: `{"x-ca-refines": {"ref": {...}, "digest": "...", "pointer": "..."}}`.
+- A refinement may not change the `origin` of any canonical Schema. It adds a new `FIXTURE` entry plus a refinement declaration; it never mutates or replaces the base entry.
+- A fixture may not chain refinements of refinements in v0.1; a refinement declares a canonical base only.
+
+### 7.9 JSON Schema validator, dialect and resolution boundary (P2-01)
+
+- **Dialect:** JSON Schema 2020-12 (`https://json-schema.org/draft/2020-12/schema`). Every canonical and fixture Schema must declare it. Other drafts are rejected.
+- **Implementation:** the `jsonschema` Python package, `Draft202012Validator`, pinned to `jsonschema>=4.23,<5` and its `referencing>=0.35,<1` dependency, added to `[project].dependencies` in the implementation PR. The design PR deliberately does not add a runtime dependency to `pyproject.toml`; the pin is normative for the implementation.
+- **`$ref` resolution:** `referencing.Registry` assembled from `SchemaRegistry.entries()` keyed by `canonical_uri`; retrieval is a callback that raises for every URI not in `resource_uris()`. No filesystem, HTTP, package-resource or `sys.path` resolution. `jsonschema`'s default remote retrieval is never used.
+- **Behavior:** `oneOf`, `anyOf`, `allOf`, `$ref`, `$defs`, `prefixItems`, `contains`, `dependentSchemas` and the 2020-12 keyword set use the library's standard semantics; Runtime does not reimplement them. Static typing uses the narrower `SchemaLocation` walk (Section 7.3) and reports `SCHEMA_UNSUPPORTED_KEYWORD` instead of guessing.
+- **`format`:** `format_checker=None`. `format` is an annotation in v0.1, not an assertion. Business format checks belong to a Predicate or the Host. A fixture may not use `format` to narrow a base.
+- **Error normalization:** `ValidationResult` sorts errors by `(instance_path, keyword, message)` and exposes only `(path, keyword, message)` so diagnostics are deterministic across platforms.
+- **Canonical JSON:** digests use RFC 8785 (JCS) via the `rfc8785` package, pinned to `rfc8785>=0.1.4,<0.2` in the implementation PR. The implementation must self-test against the RFC 8785 test vectors and must not use `json.dumps` defaults.
+- **Determinism:** Schema documents are deep-frozen in a stable key order for digesting; registry iteration is sorted by `(schema_id, version)`.
+
+### 7.10 Predicate implementation identity (P2-03)
+
+- `PredicateRegistry.snapshot_digest()` is the SHA-256 of the sorted canonical entries `(predicate_id, phase, bindings_schema ref + digest, evidence slots, evaluator_identity fields)`.
+- `evaluator_identity.source_sha256` is the exact source artifact digest: the distribution's recorded file digest for an installed package, or the committed file digest for a fixture module. `distribution_version` is the package version or `null` for a fixture.
+- `evaluator_identity.binding_schema_digest` binds the contract to the exact binding Schema it was written against.
+- A Predicate implementation change changes `snapshot_digest`, therefore `contract_id`, therefore `module_id`, therefore the `RegisteredSkill` identity. A registry whose digest no longer matches the registered skill is rejected before a Run.
+- The legacy adapter's synthetic contracts use `EvaluatorIdentity(package="legacy", module=<function module>, qualname=<qualname>, distribution_version=None, source_sha256=<code/artifact digest>, binding_schema_digest="")`. Legacy identity is diagnostic only; it does not change the public `SkillContract` or existing tests.
+
+### 7.11 Python interpreter identity and cache tag (P2-05)
+
+- **Supported:** CPython 3.11 (normative CI gate), 3.12 and 3.13 (supported, not v0.1 gate evidence). CPython 3.10 and earlier, 3.14 and later, PyPy and other implementations are unsupported in v0.1. The implementation PR tightens `requires-python` to `>=3.11,<3.14` and `ruff target-version` to `py311`; the design PR does not change `pyproject.toml`.
+- **Grammar boundary:** `GRAMMAR_VERSION = "python-native-v0.1"`. The accepted syntax is exactly Section 12.1 on every supported minor. Version-specific syntax (for example 3.12 `type` statements or type-parameter lists) is outside the allowlist and is rejected with `SYNTAX_VERSION_UNSUPPORTED`. Lowering preserves version-native AST node fields because it rewrites a parsed tree instead of synthesizing nodes.
+- **Execution artifact identity:** `interpreter_tag = f"{sys.implementation.name}-{sys.version_info.major}.{sys.version_info.minor}-{sys.implementation.cache_tag}"`, for example `cpython-3.11-cpython-311`. It is recorded in `ValidatedSkillModule`, `LoweredSkillModule`, `RegisteredSkill`, and folded into `module_id` and `exec_image_digest`.
+- **Cache/reuse:** v0.1 does not serialize, cache on disk, or persist code objects, `RegisteredSkill`, `LoweredSkillModule` or `validated` artifacts. Registration is process-local. Reuse across processes or Python minor versions is therefore impossible by construction. If a future version adds a cache, the key MUST include `interpreter_tag`, `module_id` and `exec_image_digest`; an artifact whose tag differs is rejected with `INTERPRETER_MISMATCH` rather than recompiled silently.
 
 ## 8. Capability invocation and per-call result binding (P1-03)
 
@@ -1165,44 +1574,53 @@ class VerifiedEvidence:
     guarantee: str
     capability: Capability
     call_id: int
+    predicate_id: str           # which Predicate binding consumed it
+    revision: int
 
 
 @dataclass(frozen=True)
 class CallRecord:
     call_id: int
-    node_name: str
+    node_name: str | None
     capability: Capability
     effect: CapabilityEffect
     dispatch_state: DispatchState
     call_status: CallStatus
+    # current attempt
     commit_state: CommitState | None
-    receipt_ref: str | None
-    commit_proof: CommitProof | None
     mutation: MutationRecord | None
+    receipt: Receipt | None
+    commit_proof: CommitProof | None
+    # prior mutation namespace (dedupe/reconcile only)
     prior_mutation: MutationRecord | None
-    evidence: tuple[EvidenceRef, ...]
+    prior_commit_state: CommitState | None
+    prior_receipt: Receipt | None
+    prior_commit_proof: CommitProof | None
+    prior_call_id: int | None
+    prior_invocation_id: str | None
+    # call evidence and audit
+    evidence: tuple[EvidenceRef, ...]       # raw Host descriptors, never "verified"
     reason: str | None
-    arguments_digest: str       # RFC 8785 JCS SHA-256 of the dispatched arguments
+    arguments_digest: str                   # RFC 8785 JCS SHA-256 of the dispatched arguments
 
 
 class UseResult:
     """Read-only view over exactly one kernel CallRecord."""
 
     __slots__ = (...)
-    # properties: call_id, capability, effect, call_status, dispatch_state,
-    #             commit_state, receipt, commit_proof, mutation, prior_mutation,
-    #             evidence, reason, output
+    # properties mirror CallRecord exactly; no computed or inherited state
     # business fields through __getattr__ only when output is available
 ~~~
 
 Rules:
 
-- `UseResult` is an identity-bearing view, not a value-equal DTO. Two calls with equal outputs are different results with different `call_id` values.
+- `UseResult` is an identity-bearing view, not a value-equal DTO. Two calls with equal outputs are different results with different `call_id` values. It never outlives its Run; a stored `UseResult` is not accepted by another Run.
 - `output` is `None` unless `call_status is CallStatus.OK`. For READ and for a COMMITTED MUTATION, it is a deep-copied, read-only view validated against `output_schema`.
 - Business fields are available only through `output` and only under the static OK refinement. Direct framework names are reserved (Section 3.2).
-- `evidence` is a tuple of Host `EvidenceRef` descriptors for an OK call. It is empty for non-OK calls and for calls whose Host reply carried evidence but no verified successful result. Evidence verification is lazy and exact (Section 8.5).
+- `evidence` is the tuple of raw Host `EvidenceRef` descriptors for this call, kept for traceability. Retaining a descriptor does not verify it; `VerifiedEvidence` is produced only by a Predicate Evidence binding (Section 8.5).
 - `mutation` is the current call's `MutationRecord` only when a record was actually established for this call. It is `None` for READ, for a never-dispatched call, and for a deduplicated prior mutation.
-- `prior_mutation` is set only for a Host deduplication/reconcile resolution that returns a prior verified record; it is distinct from `mutation`.
+- `prior_mutation` and the other `prior_*` fields are set only for a Host deduplication/reconcile resolution that returns a verified prior record. They are never copied into the current fields.
+- `receipt` is the current call's verified Receipt (identical to `commit_proof.receipt` when a current proof exists); `prior_receipt` is the full prior Receipt.
 - `reason` is a stable machine-readable diagnostic string, not a business field.
 - `arguments_digest` is recorded for audit; the raw argument values are not retained beyond the call in the Run record.
 
@@ -1211,10 +1629,11 @@ Rules:
 | Concern | READ | MUTATION |
 |---|---|---|
 | Dispatch route | Existing Observation semantics | Existing Operation semantics |
-| `commit_state` | Always `None` | `COMMITTED` / `NOT_COMMITTED` / `OUTCOME_UNKNOWN` once dispatch is possible; `None` only when never dispatched |
-| `receipt` / `commit_proof` | Always `None` | Verified Receipt + Commit Proof for known states; `None` for `OUTCOME_UNKNOWN` without proof |
-| `MutationRecord` | Never | Only when dispatch is possible or a verified record exists |
-| Observation epoch | Advances on a successful READ | A MUTATION dispatch advances the epoch before dispatch |
+| `commit_state` (current) | Always `None` | `COMMITTED` / `NOT_COMMITTED` / `OUTCOME_UNKNOWN` only when this call was dispatched or presumed dispatched and a current record exists; `None` otherwise |
+| `prior_commit_state` | `None` | Set only for a verified dedupe/reconcile prior record |
+| `receipt` / `commit_proof` (current) | Always `None` | Verified current Receipt + Commit Proof for known states; `None` for `OUTCOME_UNKNOWN` without proof |
+| `MutationRecord` (current) | Never | Only when dispatch is possible and a current record exists |
+| Observation epoch | Advances on a successful READ | A MUTATION dispatch attempt advances the epoch before Host dispatch |
 | Business output | Output Schema fields | Output Schema fields only on a verified `COMMITTED` + `OK` call |
 | Action budget | Consumes one Skill action when dispatched | Consumes one Skill action when dispatched |
 | Host guarantee | Evidence may be produced | Evidence and Receipt/Commit Proof may be produced |
@@ -1244,66 +1663,81 @@ Verification split:
 
 - The Host owns authorization, actual dispatch, Owner proof collection, Receipt creation and Reconcile. The Host supplies a `MutationRecord` and `Receipt` in `HostResult` only when it can attest them.
 - The kernel verifies the Receipt's structural binding to the exact Invocation, call, Owner and Capability, and constructs `CommitProof` only after that verification. A `CommitProof` instance therefore means "the kernel verified this receipt/state binding"; it is never supplied by Skill source or fabricated by an adapter.
-- For `ProofSource.CURRENT_DISPATCH`: `receipt.invocation_id == invocation.id` and `receipt.call_id == call_id`.
-- For `ProofSource.PRIOR_MUTATION`: `receipt` belongs to a prior attempt, and either `receipt.invocation_id != invocation.id` or `receipt.call_id < call_id`. The Host must also mark `dispatched=False` for the deduplicated call.
+- For `ProofSource.CURRENT_DISPATCH`: `receipt.invocation_id == invocation.id` and `receipt.call_id == call_id`; the proof populates `commit_proof`.
+- For `ProofSource.PRIOR_MUTATION`: `receipt` belongs to a prior attempt, and either `receipt.invocation_id != invocation.id` or `receipt.call_id < call_id`. The Host must also mark `dispatched=False` for the deduplicated call. The proof populates `prior_commit_proof`; `prior_call_id = receipt.call_id` and `prior_invocation_id = receipt.invocation_id`.
 - `receipt.ref`, `receipt.invocation_id`, `receipt.owner_id` and `receipt.capability_id` are non-empty strings; `receipt.call_id` is a positive `int`; Owner and Capability IDs equal the canonical binding.
+- A `CommitProof` whose `commit_state` is not `COMMITTED` or `NOT_COMMITTED` is invalid.
 - `CommitState.OUTCOME_UNKNOWN` never has a `CommitProof`; uncertainty is not a proof of either state.
 - A malformed, missing, foreign or mismatched receipt is a protocol failure: the kernel records/keeps `OUTCOME_UNKNOWN`, blocks the Run as `UNRESOLVED`, and never guesses `NOT_COMMITTED`.
 
-### 8.5 Evidence verification
+### 8.5 Evidence verification and exact counts (P1-05)
 
-- `HostResult.evidence` is a tuple of `EvidenceRef(ref, guarantee)` descriptors supplied by the Host for the exact call.
-- Verification is exact and lazy: when a Predicate Evidence slot is bound, the kernel calls `HostPort.verify_evidence(invocation, slot.capability, call_id, ref)`. Only the literal boolean `True` verifies; `False`, `None`, an exception or a malformed result means `EVIDENCE_UNAVAILABLE`.
-- The verified result is a `VerifiedEvidence(ref, guarantee, capability, call_id)` recorded in the Predicate evaluation record. This is the traceability link from Predicate to call to Evidence.
+The model is **lazy verification with two distinct evidence populations**:
+
+1. **Returned EvidenceRefs (raw).** `HostResult.evidence` is a tuple of `EvidenceRef(ref, guarantee)` descriptors supplied by the Host for the exact call. The kernel stores the tuple in `CallRecord.evidence` and never promotes it. `RunResult.calls` therefore retains every returned descriptor for audit. In the MAS Create happy path this population is **15 raw descriptors**, one per call.
+2. **VerifiedEvidence (verified).** A `VerifiedEvidence(ref, guarantee, capability, call_id, predicate_id, revision)` is created only when a Predicate Evidence slot is bound at evaluation time. The kernel calls `HostPort.verify_evidence(invocation, slot.capability, call_id, ref)` for that exact call and descriptor. Only the literal boolean `True` verifies; `False`, `None`, an exception or a malformed result means `EVIDENCE_UNAVAILABLE`.
+3. The verified record is stored in the `PredicateEvaluation.verified_evidence` tuple and in the corresponding `RunResult.predicate_evaluations` record (`RunResult.checks` carries the same verdict/reason in the legacy-compatible view). In the MAS Create happy path this population is **2 records**: the NAS Decode postcondition slot `decoded` and the Goal context postcondition slot `context`. There is no third Predicate Evidence slot, so there is no third verified record.
+
+Rules:
+
+- A raw descriptor is never counted as verified evidence. A test that asserts `len(VerifiedEvidence) == 15` is invalid and is replaced by two separate assertions: 15 retained raw descriptors and 2 `VerifiedEvidence`.
 - The guarantee must equal the slot's declared guarantee and be listed in the producing `CapabilityBinding.evidence_guarantees`.
-- A missing, stale, foreign, unverifiable or non-matching Evidence item yields `Verdict.UNKNOWN` before the evaluator runs; it never yields PASS and never becomes a known business FAIL.
+- A missing, stale, foreign, unverifiable or non-matching Evidence item yields `Verdict.UNKNOWN` with `EVIDENCE_UNAVAILABLE` before the evaluator runs; it never yields PASS and never becomes a known business FAIL.
 - Evidence verification never dispatches a Capability and never calls Reconcile.
+- **No cross-call reuse:** the kernel resolves the binding's `call_id` in its own `CallRecord` table, checks `record.capability is slot.capability`, and verifies a descriptor that is present in that record's `evidence` tuple. A descriptor from another call, another Run or another Capability fails `EVIDENCE_NOT_BOUND_TO_CALL`.
+- **No cross-Run reuse:** `VerifiedEvidence` and `UseResult` are Run-local objects. A binding supplied from another Run cannot resolve its `call_id` in this kernel and is rejected. Nothing is cached between Runs.
+- **No stale reuse:** freshness is a Host obligation enforced through `verify_evidence`; the Runtime re-verifies on every binding. The kernel does not memoize verification results across evaluations, Predicates or Runs. A second Predicate binding to the same call re-calls `verify_evidence` and records a second `VerifiedEvidence` with its own `predicate_id` and `revision`.
+- **Goal blocking:** if the Goal Predicate's Evidence slot is unavailable, the evaluation is `UNKNOWN`, the kernel blocks `UNRESOLVED`, and the Goal gate cannot pass. There is no fallback to an earlier verified record and no PASS from a stale revision.
+- The Host MAY verify additional evidence eagerly on its side; such verification is not visible to Runtime and cannot be counted as a `VerifiedEvidence`. If a future design requires per-call eager verification, it must add an explicit per-call `VerifiedEvidence` record location, failure semantics and tests; v0.1 does not.
 
 ### 8.6 Exact per-call state mapping
 
-The following table is normative. "Blocker" is the blocker recorded by the kernel after the call; terminal mapping is in Section 10.
+The following table is normative. "Current" columns describe this call; "prior" columns describe a verified deduplication/reconcile resolution and are `none` in every other row. "Blocker" is the blocker recorded by the kernel after the call; terminal mapping is in Section 10.
 
-| Situation | dispatch_state | call_status | commit_state | mutation | receipt/proof | output | blocker |
+| Situation | dispatch_state | call_status | commit_state (current) | mutation / receipt / proof (current) | prior_* | output | blocker |
 |---|---|---|---|---|---|---|---|
 | Run closed / blocker already set | `NOT_DISPATCHED` | `FAILED` | `None` | none | none | none | existing blocker |
 | Capability not declared/installed or alias mismatch | `NOT_DISPATCHED` | `FAILED` | `None` | none | none | none | `FAILED:UNDECLARED_CAPABILITY` |
 | Invalid arguments against input Schema | `NOT_DISPATCHED` | `FAILED` | `None` | none | none | none | `FAILED:CAPABILITY_ARGUMENT_INVALID` |
 | Action budget exhausted before dispatch | `NOT_DISPATCHED` | `FAILED` | `None` | none | none | none | `FAILED:ACTION_BUDGET_EXCEEDED` |
 | Host invoke raised or returned a non-HostResult, READ | `PRESUMED_DISPATCHED` | `FAILED` | `None` | none | none | none | `FAILED:HOST_READ_FAILED` |
-| Host invoke raised or returned a non-HostResult, MUTATION | `PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` | `MutationRecord(OUTCOME_UNKNOWN, None)` | none | none | `UNRESOLVED:HOST_DISPATCH_UNCERTAIN` |
+| Host invoke raised or returned a non-HostResult, MUTATION | `PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` | current `MutationRecord(OUTCOME_UNKNOWN, None)`; no receipt/proof | none | none | `UNRESOLVED:HOST_DISPATCH_UNCERTAIN` |
 | READ succeeds | `DISPATCHED` | `OK` | `None` | none | none | output | none; epoch advances |
-| READ known pre-dispatch failure (`dispatched=False`) | `NOT_DISPATCHED` | `FAILED` | `None` | none | none | none | `FAILED:<reason>` |
+| READ known pre-dispatch failure (`dispatched=False`) | `NOT_DISPATCHED` | `FAILED` | `None` | none | none | none | `FAILED:<reason>` (or route) |
 | READ post-dispatch FAILED | `DISPATCHED`/`PRESUMED_DISPATCHED` | `FAILED` | `None` | none | none | none | `FAILED:<reason>` |
 | READ `OUTCOME_UNKNOWN` | `DISPATCHED`/`PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `None` | none | none | none | `UNRESOLVED:<reason>` |
 | MUTATION denied before dispatch | `NOT_DISPATCHED` | `DENIED` | `None` | none | none | none | `SAFE_STOPPED:<reason>` |
 | MUTATION known pre-dispatch failure (`dispatched=False`, no mutation proof) | `NOT_DISPATCHED` | `FAILED` | `None` | none | none | none | `FAILED:<reason>` |
-| MUTATION verified COMMITTED | `DISPATCHED`/`PRESUMED_DISPATCHED` | `OK` | `COMMITTED` | current record | current receipt + `CommitProof` | output | none; epoch advanced before dispatch |
-| MUTATION verified NOT_COMMITTED | `DISPATCHED`/`PRESUMED_DISPATCHED` | `FAILED` | `NOT_COMMITTED` | current record | current receipt + `CommitProof` | none | `FAILED:<reason>` |
-| MUTATION `OUTCOME_UNKNOWN` | `DISPATCHED`/`PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` | current record | receipt may be present; no proof | none | `UNRESOLVED:<reason>` |
-| MUTATION proof missing after possible dispatch | `DISPATCHED`/`PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` | `MutationRecord(OUTCOME_UNKNOWN, None)` | none | none | `UNRESOLVED:MUTATION_PROOF_UNAVAILABLE` |
-| Deduplicated prior COMMITTED (`DUPLICATE_MUTATION`) | `NOT_DISPATCHED` | `FAILED` | `COMMITTED` | none | prior receipt + `CommitProof(PRIOR_MUTATION)` | none | `FAILED:DUPLICATE_MUTATION` |
-| Deduplicated prior NOT_COMMITTED (`RETRY_REQUIRED`) | `NOT_DISPATCHED` | `FAILED` | `NOT_COMMITTED` | none | prior receipt + `CommitProof(PRIOR_MUTATION)` | none | `FAILED:RETRY_REQUIRED` |
-| Prior pending/unknown mutation | `NOT_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` | none | prior receipt may be present; no proof | none | `UNRESOLVED:MUTATION_PENDING` / `MUTATION_OUTCOME_UNKNOWN` |
-| Invalid Host dispatch accounting | `PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` (mutation) | unknown record if no verified one | none | none | `UNRESOLVED:INVALID_HOST_DISPATCH_ACCOUNTING` |
-| Host returned an output violating output Schema | as reported | `OUTCOME_UNKNOWN` | as verified | as verified | as verified | none | `UNRESOLVED:HOST_OUTPUT_INVALID` |
+| MUTATION verified COMMITTED | `DISPATCHED`/`PRESUMED_DISPATCHED` | `OK` | `COMMITTED` | current record + current receipt + `CommitProof(CURRENT_DISPATCH)` | none | output | none; epoch advanced before dispatch |
+| MUTATION verified NOT_COMMITTED | `DISPATCHED`/`PRESUMED_DISPATCHED` | `FAILED` | `NOT_COMMITTED` | current record + current receipt + `CommitProof(CURRENT_DISPATCH)` | none | none | `FAILED:<reason>` |
+| MUTATION `OUTCOME_UNKNOWN` | `DISPATCHED`/`PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` | current record; receipt may be present; no proof | none | none | `UNRESOLVED:<reason>` |
+| MUTATION proof missing after possible dispatch | `DISPATCHED`/`PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` | current `MutationRecord(OUTCOME_UNKNOWN, None)` | none | none | `UNRESOLVED:MUTATION_PROOF_UNAVAILABLE` |
+| Deduplicated prior COMMITTED (`DUPLICATE_MUTATION`) | `NOT_DISPATCHED` | `FAILED` | **`None`** | none | `prior_commit_state=COMMITTED`, `prior_mutation`, `prior_receipt`, `prior_commit_proof(PRIOR_MUTATION)`, `prior_call_id`, `prior_invocation_id` | none | `FAILED:DUPLICATE_MUTATION` |
+| Deduplicated prior NOT_COMMITTED (`RETRY_REQUIRED`) | `NOT_DISPATCHED` | `FAILED` | **`None`** | none | `prior_commit_state=NOT_COMMITTED`, verified prior receipt/proof | none | `FAILED:RETRY_REQUIRED` |
+| Prior pending/unknown mutation | `NOT_DISPATCHED` | `OUTCOME_UNKNOWN` | `None` | none | `prior_commit_state=OUTCOME_UNKNOWN`, prior receipt may be present, no prior proof | none | `UNRESOLVED:MUTATION_PENDING` / `MUTATION_OUTCOME_UNKNOWN` |
+| Invalid Host dispatch accounting | `PRESUMED_DISPATCHED` | `OUTCOME_UNKNOWN` | `OUTCOME_UNKNOWN` (mutation) | current unknown record if no verified one | none | none | `UNRESOLVED:INVALID_HOST_DISPATCH_ACCOUNTING` |
+| Host returned an output violating output Schema | as reported | `OUTCOME_UNKNOWN` | as verified | as verified | none | none | `UNRESOLVED:HOST_OUTPUT_INVALID` |
 
 `PRESUMED_DISPATCHED` is the conservative accounting state when the Host did not prove either dispatch or non-dispatch (`HostResult.dispatched is None`). It counts as a dispatched action. `NOT_DISPATCHED` is used only when the Host explicitly marked `dispatched=False` for that call, or when the Runtime refused before calling the Host, or for a semantic pre-dispatch denial (Section 8.7).
 
 ### 8.7 DENIED, pre-dispatch FAILED and no-fabrication rules
 
-- `DENIED` is a Host authorization/scope refusal before any requested external action is submitted. It has no `MutationRecord`, Receipt, Commit Proof, or business output. It is not `NOT_COMMITTED`.
+- `DENIED` is a Host authorization/scope refusal before any requested external action is submitted. It has no current `MutationRecord`, Receipt, Commit Proof, commit state or business output. It is not `NOT_COMMITTED`.
 - A `DENIED` Host result that carries `dispatched=True`, a mutation record, a prior mutation or Evidence is invalid accounting. The kernel records `OUTCOME_UNKNOWN`, blocks `UNRESOLVED` and does not expose the denial as a clean safe stop.
 - A known pre-dispatch `FAILED` with `dispatched=False` and no mutation proof also has no `MutationRecord` and no commit state. It may be used as a known failure; a transport error, timeout, malformed response or missing dispatch flag is not that case.
-- A `NOT_COMMITTED` state exists only with a current or prior verified Receipt and Commit Proof supplied by the Host. The Runtime never derives `NOT_COMMITTED` from an exception, a timeout, a missing response or Skill code.
-- An `OUTCOME_UNKNOWN` mutation is uncertainty, not failure. It blocks the Run and retains any verified Receipt. It does not authorize retry and does not imply rollback.
+- `NOT_COMMITTED` exists only with a current or prior verified Receipt and Commit Proof supplied by the Host. The Runtime never derives `NOT_COMMITTED` from an exception, a timeout, a missing response or Skill code.
+- An `OUTCOME_UNKNOWN` mutation is uncertainty, not failure. It blocks the Run and retains any verified Receipt in the current fields. It does not authorize retry and does not imply rollback.
 - A non-OK call never exposes business output fields, even if the Host included an output value in its reply.
-- A never-dispatched call never appears in `ExecutionOutcome.mutations`.
+- A never-dispatched call never appears in `ExecutionOutcome.mutations` as a current record.
+- A prior mutation never appears in `ExecutionOutcome.mutations` for this Run; `ExecutionOutcome.prior_mutation` records the most recent verified prior mutation, exactly as the legacy kernel does.
 
-### 8.8 Repeated dispatch prohibition and deduplication
+### 8.8 Repeated dispatch prohibition and deduplication (P2-04)
 
 - After any blocker, every subsequent `ctx.use` returns `NOT_DISPATCHED`/`FAILED` with reason `RUN_BLOCKED`, does not call the Host, does not consume action budget and does not append a MutationRecord.
 - A Node may not reach a Capability call after a terminal transfer; static analysis rejects executable source after a terminator, and the runtime runner cannot resume a returned Node.
 - Host deduplication is resolved inside `HostPort.invoke` before external submission. The kernel does not submit a second identical mutation. A dedupe reply with `dispatched=False` and a valid prior Receipt is mapped as in Section 8.6; the action is refunded.
+- **Revision on dedupe (decision A, preserving legacy).** A MUTATION dispatch attempt advances the Observation revision exactly once, before the Host call, and that advance is **not rolled back** when the Host later reports `dispatched=False` (dedupe or known pre-dispatch failure). Goal passes are cleared at the attempt and are not restored. This is the current `ExecutionContext._call()` behavior; the earlier statement that dedupe leaves the revision unchanged is withdrawn. Both adapters implement this one rule; a conformance test asserts a deduped mutation attempt advances the revision by one and leaves `goal_passes` empty in both paths.
+- A READ that is refused or fails does not advance the revision; only a successful READ advances it.
 - No automatic retry exists in Node mode. A retry requires a new, explicitly requested and re-authorized Invocation with a new linked Receipt, outside this Run.
 - Tests MUST assert both cases: runtime post-blocker non-dispatch and Host dedupe of an already-known mutation produce zero additional external mutation submissions.
 
@@ -1316,12 +1750,12 @@ In order, before any `UseResult` is visible to Skill code:
 3. Blocked/closed state and budget check.
 4. Static and pre-dispatch input Schema check.
 5. `HostPort.invoke` dispatch.
-6. HostResult structural validation and Receipt/CommitProof binding verification.
-7. MutationRecord and dispatch-accounting validation.
+6. HostResult structural validation; current Receipt/CommitProof binding verification; prior Receipt/CommitProof verification for a dedupe/reconcile reply.
+7. MutationRecord, dispatch-accounting and prior-field validation.
 8. For OK results, defensive output Schema validation and read-only copy.
 9. CallRecord commit and `UseResult` view publication.
 
-Failure at steps 1-4 is a Runtime refusal (no Host call). Failure at steps 6-8 is a protocol failure that blocks the Run as described in Section 8.6.
+Failure at steps 1-4 is a Runtime refusal (no Host call). Failure at steps 6-8 is a protocol failure that blocks the Run as described in Section 8.6. A prior record that fails step 6 is `UNRESOLVED:INVALID_PRIOR_MUTATION`; it is never downgraded to a clean `FAILED`.
 
 ### 8.10 Traceability invariants
 
@@ -1329,11 +1763,25 @@ Each of the following MUST be true for every Run and is tested:
 
 1. `UseResult.call_id` equals the `CallRecord.call_id` in `RunResult.calls`.
 2. A `UseResult.mutation` is the same record appended to `ExecutionOutcome.mutations` for that call.
-3. A `UseResult.commit_proof` exists only when `commit_state` is `COMMITTED` or `NOT_COMMITTED`, and its `receipt` verifies against the call or the explicitly marked prior mutation.
-4. Every `VerifiedEvidence.ref` in a Predicate record resolves to a `UseResult` whose `call_id`, `capability` and guarantee match.
-5. A call with `dispatch_state is NOT_DISPATCHED` has no `mutation`, no `receipt`, no `commit_proof`, no `commit_state` and no `output`.
-6. No `CallRecord` has `call_status is OK` and `commit_state is NOT_COMMITTED` for a mutation.
-7. Re-running the same fixture with the same Host session creates zero additional mutation submissions.
+3. A current `commit_proof` exists only when `commit_state` is `COMMITTED` or `NOT_COMMITTED`, and its `receipt` verifies against this call id and this Invocation.
+4. A `prior_commit_proof` exists only when `prior_commit_state` is `COMMITTED` or `NOT_COMMITTED`, its `source is PRIOR_MUTATION`, and its receipt identifies `prior_call_id`/`prior_invocation_id`.
+5. Every `VerifiedEvidence.ref` in a Predicate record resolves to a `UseResult` whose `call_id`, `capability` and guarantee match, and whose `predicate_id`/`revision` equal the consuming evaluation.
+6. A call with `dispatch_state is NOT_DISPATCHED` has no current `mutation`, `receipt`, `commit_proof`, `commit_state` or `output`. It MAY have `prior_*` values only as permitted by Section 8.6.
+7. No `CallRecord` has `call_status is OK` and `commit_state is NOT_COMMITTED` for a mutation.
+8. No `CallRecord` has `prior_commit_state` set without `prior_mutation` and a verified `prior_receipt`.
+9. `len(RunResult.calls)` equals the number of allocated call ids, including refusals; `RunResult.calls` order is call-id order.
+10. Re-running the same fixture with the same Host session creates zero additional mutation submissions.
+
+### 8.11 Prior-mutation semantics (the P1-03 resolution)
+
+The split is not cosmetic; it answers the six required questions directly:
+
+1. **No current mutation without dispatch.** A current `MutationRecord` requires `dispatch_state is DISPATCHED` or `PRESUMED_DISPATCHED`. A pre-dispatch refusal, denial or dedupe never fabricates one.
+2. **History is queryable and verifiable.** A dedupe/reconcile reply exposes `prior_mutation`, `prior_commit_state`, `prior_receipt`, `prior_commit_proof`, `prior_call_id` and `prior_invocation_id`. The proof is kernel-verified with `ProofSource.PRIOR_MUTATION`; the raw Host object is not trusted.
+3. **Historical COMMITTED is not a new effect.** `commit_state` stays `None`; `call_status` reflects the dedupe resolution (normally `FAILED` with `DUPLICATE_MUTATION`); no business output is exposed.
+4. **Historical NOT_COMMITTED is not a retry license.** The Run blocks `FAILED` with `RETRY_REQUIRED`; no automatic retry exists. A retry needs a new Invocation with a linked Receipt, outside this Run.
+5. **OUTCOME_UNKNOWN stays UNKNOWN.** A prior pending/unknown record yields `prior_commit_state=OUTCOME_UNKNOWN` and `call_status=OUTCOME_UNKNOWN`, with no proof and no `NOT_COMMITTED`.
+6. **Every state resolves to a call and a Receipt.** Current states resolve through `call_id` + `commit_proof.receipt`; prior states resolve through `prior_call_id` + `prior_receipt` + `prior_commit_proof`; `VerifiedEvidence` carries its own `call_id`.
 
 ## 9. Shared Runtime execution kernel (P1-04)
 
@@ -1352,7 +1800,7 @@ ca_runtime/
   nodes.py          NodeExecutionContext + run_nodes adapter over _kernel/_predicate
 ~~~
 
-`ExecutionKernel` and `PredicateEngine` are private. `ExecutionContext` and `NodeExecutionContext` are thin adapters that may differ in author-facing methods, result views and predicate contracts, but MUST delegate every governed state transition to the same kernel operations. There is no copy of `_call`, `_record_mutation`, `_verify_ref`, `_advance`, `_block`, `_goal_failure_reason` or `_finish` in the Node adapter.
+`ExecutionKernel` and `PredicateEngine` are private. `ExecutionContext` and `NodeExecutionContext` are thin adapters that may differ in author-facing methods, result views and predicate contracts, but MUST delegate every governed state transition to the same kernel operations. There is no copy of `_call`, `_record_mutation`, `_verify_ref`, `_advance`, `_block`, `_goal_failure_reason` or `_finish` in either adapter after extraction.
 
 The extraction MUST preserve the observable behavior of `run_procedure` except for the explicitly documented call-id correction in Section 8.1. Existing main tests remain the regression baseline.
 
@@ -1387,6 +1835,7 @@ class ExecutionKernel:
     action_budget: int                 # alias of effective_action_budget in RunResult
     invocation: Invocation             # with action_budget replaced by the effective value
     capabilities: tuple[Capability, ...]
+    goal_predicates: tuple[PredicateRef, ...]
 
     # mutable per-Run state (read-only accessors)
     actions_used: int
@@ -1398,66 +1847,138 @@ class ExecutionKernel:
     calls: tuple[CallRecord, ...]      # all allocated calls, including refusals
     mutations: tuple[MutationRecord, ...]
     prior_mutation: MutationRecord | None
+    checks: tuple[PredicateEvaluation, ...]
+    nodes: tuple[NodeRecord, ...]
     had_goal_pass: bool
     goal_passes: frozenset[PredicateRef]
 ~~~
 
 State invariants:
 
-- `revision` starts at 0. A MUTATION dispatch increments it before Host dispatch and clears `goal_passes` and `latest_observation_call_id`. A successful READ increments it after the call and clears `goal_passes`; a failed READ does not advance the revision.
+- `revision` starts at 0. A MUTATION dispatch attempt increments it before Host dispatch and clears `goal_passes` and `latest_observation_call_id`; the advance is **not** rolled back by a later `dispatched=False`. A successful READ increments it after the call and clears `goal_passes`; a failed READ does not advance the revision.
 - `goal_passes` contains only PredicateRefs that returned PASS in the current revision. A PASS from an earlier revision is stale and cannot satisfy the Goal gate.
 - `blocker` is monotonic; it is never cleared. Priority is fixed in Section 10.1.
-- `mutations` retains every MutationRecord created in the Run, including `OUTCOME_UNKNOWN`; it never retains a record for a never-dispatched call.
+- `mutations` retains every current MutationRecord created in the Run, including `OUTCOME_UNKNOWN`; it never retains a record for a never-dispatched call and never a prior record.
 - `prior_mutation` retains the most recent verified prior mutation used for deduplication/reconcile, exactly as the legacy kernel does.
+- `calls` retains every allocated `CallRecord`, including pre-dispatch refusals, in call-id order.
+- `checks` retains every `PredicateEvaluation`, including invalid-binding and exception records.
+- `nodes` retains every executed Node record; both adapters create them through `begin_node`/`end_node`.
 - `closed` becomes true only in `finish()`; calls and predicate evaluations after close are refused.
 
-### 9.3 Kernel operations
+### 9.3 Kernel operations and adapter-neutral call plan (P1-04)
 
 ~~~python
+class CallFailureKey(StrEnum):
+    NOT_COMMITTED = "NOT_COMMITTED"
+    FAILED = "FAILED"
+    OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+    DENIED = "DENIED"
+
+
+@dataclass(frozen=True)
+class CallPlan:
+    """Adapter-neutral description of one Capability call.
+
+    Node mode fills every field from CapabilityBinding. The legacy adapter
+    sets the Schema/guarantee fields to None, which means "the Host validates
+    and the Runtime does not" - exactly the current behavior.
+    """
+    capability: Capability
+    effect: CapabilityEffect
+    requested_effect: CapabilityEffect   # adapter intent; must agree with capability.mutation
+    node_name: str | None
+    input_schema: SchemaRef | None
+    output_schema: SchemaRef | None
+    evidence_guarantees: tuple[str, ...] | None
+    receipt_required: bool
+    observation_mode: bool
+    failure_routes: Mapping[CallFailureKey, RunStatus] | None = None
+
+
+@dataclass(frozen=True)
+class EvidenceBinding:
+    name: str | None              # argument name, or None for legacy observation mode
+    call_id: int
+    capability: Capability
+    guarantee: str | None         # None = every evidence item of that call (legacy)
+    require_nonempty: bool = True
+
+
 @dataclass(frozen=True)
 class PredicateEvaluation:
     predicate_id: str
-    phase: PredicatePhase
-    verdict: Verdict
+    phase: PredicatePhase | None
+    stage: str                    # PRECONDITION | POSTCONDITION
+    node_index: int | None
+    verdict: Verdict | None       # None only for an invalid binding/result record
     reason: str | None
     verified_evidence: tuple[VerifiedEvidence, ...]
     revision: int
     goal_recorded: bool
-    source: str    # EVALUATOR | CHECK_EXCEPTION | INVALID_BINDING | INVALID_RESULT
+    source: str                   # EVALUATOR | CHECK_EXCEPTION | INVALID_BINDING | INVALID_RESULT
+    on_fail: RunStatus | None = None
+    on_unknown: RunStatus | None = None
+
+
+class PredicateEngine:
+    """Private evaluator wrapper shared by both adapters."""
+    def __init__(self, registry: PredicateRegistry) -> None: ...
+    def resolve(self, ref: PredicateRef) -> PredicateContract: ...
+    def validate_verdict_routes(
+        self,
+        on_fail: RunStatus | None,
+        on_unknown: RunStatus | None,
+    ) -> bool: ...
+    def validate_bindings(
+        self,
+        contract: PredicateContract,
+        arguments: Mapping[str, object],
+    ) -> ValidationResult: ...
+    def invoke(
+        self,
+        contract: PredicateContract,
+        positional: tuple[object, ...],
+        arguments: Mapping[str, object],
+    ) -> Verdict: ...
 
 
 class ExecutionKernel:
+    def begin_node(self, name: str, parent_index: int | None) -> NodeRecord: ...
+    def end_node(self, record: NodeRecord, status: str) -> None: ...
+
     def dispatch(
         self,
-        binding: CapabilityBinding,
+        plan: CallPlan,
         arguments: Mapping[str, object],
-        *,
-        node_name: str,
     ) -> CallRecord: ...
 
     def verify_evidence(
         self,
         call_id: int,
         capability: Capability,
-        guarantee: str,
+        evidence: EvidenceRef,
+        *,
+        predicate_id: str,
     ) -> VerifiedEvidence | None: ...
 
-    def evaluate(
+    def evaluate_predicate(
         self,
         contract: PredicateContract,
-        bindings: Mapping[str, object],
         *,
-        node_name: str,
+        positional: tuple[object, ...] = (),
+        arguments: Mapping[str, object] | None = None,
+        evidence: tuple[EvidenceBinding, ...] = (),
         on_fail: RunStatus | None = None,
         on_unknown: RunStatus | None = None,
-    ) -> PredicateEvaluation: ...
+        node_name: str | None = None,
+    ) -> PredicateEvaluation | None: ...
 
     def apply_predicate_evaluation(
         self,
         evaluation: PredicateEvaluation,
         *,
         goal: bool,
-    ) -> Verdict: ...
+    ) -> Verdict | None: ...
 
     def block(
         self,
@@ -1483,12 +2004,16 @@ class ExecutionKernel:
 
 Contract of each operation:
 
-- `dispatch` allocates a call id, performs all pre-dispatch checks, calls `HostPort.invoke`, validates `HostResult`, records MutationRecord/Receipt/CommitProof, updates action accounting and revision, creates `CallRecord`, and sets the blocker when the outcome is non-OK. It returns a complete `CallRecord` even for a refusal. It never raises for a governance outcome; malformed internal state is a protocol failure that blocks the Run.
-- `verify_evidence` is the only path to `VerifiedEvidence`; it calls `HostPort.verify_evidence` with the exact invocation, capability, call id and evidence ref, and treats anything other than `True` as unverified.
-- `evaluate` resolves the Predicate contract through the bound registry, validates bindings against `bindings_schema`, binds Evidence slots through `verify_evidence`, invokes the trusted evaluator through `PredicateEngine`, maps exceptions/results as in Section 11, and returns a `PredicateEvaluation` without mutating blocker state.
-- `apply_predicate_evaluation` is the single state-mutating predicate step used by both adapters: it records the CheckRecord, applies the verdict-to-blocker mapping (or legacy explicit routes), and records a Goal pass only for a PASS on a Goal Predicate at the current revision.
+- `begin_node`/`end_node` are the only Node-trace writers. The legacy `@node` wrapper and the Node runner both call them; neither adapter keeps its own node list.
+- `dispatch` allocates a call id, performs all pre-dispatch checks (declared/installed capability identity, `requested_effect`/`capability.mutation` agreement, blocked/closed state, budget, input Schema), calls `HostPort.invoke`, validates `HostResult`, records MutationRecord/Receipt/CommitProof in the current namespace, validates a prior resolution into the prior namespace, updates action accounting and revision, creates `CallRecord`, and sets the blocker when the outcome is non-OK. It returns a complete `CallRecord` even for a refusal. It never raises for a governance outcome; malformed internal state is a protocol failure that blocks the Run.
+- `dispatch` applies `plan.failure_routes` exactly like the legacy `_call()`: compute the failure key (`DENIED`, `OUTCOME_UNKNOWN`, `NOT_COMMITTED` when a current/prior record has that state, otherwise `FAILED`), validate every key and value first (`INVALID_CALL_FAILURE_ROUTES` -> `FAILED`), then call `block(routes.get(key, default_status), reason)`.
+- `verify_evidence` is the only path to `VerifiedEvidence`; it resolves `call_id` in `calls`, checks the capability identity, checks that `evidence` is a member of that call's `evidence` tuple, calls `HostPort.verify_evidence` with the exact invocation, capability, call id and descriptor, and treats anything other than `True` as unverified. It records `predicate_id` on success.
+- `evaluate_predicate` resolves `contract.ref` through the bound registry, validates keyword arguments against `bindings_schema` when present, resolves every `EvidenceBinding` through `verify_evidence` (any failure yields UNKNOWN/`EVIDENCE_UNAVAILABLE`), invokes the trusted evaluator through `PredicateEngine`, maps exceptions/results as in Section 11, and returns a `PredicateEvaluation` without mutating blocker state. It returns `None` only when the kernel is already blocked or closed (matching the legacy `precondition`/`postcondition` `None`).
+- `apply_predicate_evaluation` is the single state-mutating predicate step used by both adapters: it records the `PredicateEvaluation` in `checks`, applies `evaluation.on_fail` / `evaluation.on_unknown` (or the defaults `FAILED` / `UNRESOLVED`), and records a Goal pass only for PASS on a Goal Predicate at the current revision. It returns the verdict or `None`.
 - `succeed` returns `None` if the Run cannot succeed (blocker or Goal gate), otherwise issues a terminal success token. `fail`/`unknown`/`stop` issue the corresponding terminal tokens using the same blocker rules as the legacy kernel.
-- `finish` closes the kernel and returns the existing `RunResult` fields plus call records and module identity (additive fields below).
+- `finish` closes the kernel and returns the existing `RunResult` fields plus call records, predicate evaluations and module identity. It preserves the legacy terminal algorithm exactly: a recorded blocker wins; otherwise the issued terminal must belong to the current revision (`STALE_GOAL_CHECK`), the Goal gate must pass (`INCOMPLETE_GOAL_CHECKS` / `STALE_GOAL_CHECK`), and an unknown issued outcome is `FAILED:INVALID_PROCEDURE_RETURN`. `ctx.succeed()` on a blocked Run returns the blocker instead of success.
+
+Routes are validated in one place. `_validate_verdict_routes` and `_validated_call_failure_routes` move into `PredicateEngine`/kernel as `validate_verdict_routes(on_fail, on_unknown)` and `validate_call_failure_routes(routes)`; both adapters call them indirectly. A route value that is not a `RunStatus` or that is `SUCCEEDED` records `FAILED:INVALID_CHECK_FAILURE_ROUTE` / `FAILED:INVALID_CALL_FAILURE_ROUTES`.
 
 `RunResult` receives the following additive fields; existing positional construction remains valid because defaults are appended:
 
@@ -1496,50 +2021,82 @@ Contract of each operation:
 @dataclass(frozen=True)
 class RunResult:
     outcome: ExecutionOutcome
-    checks: tuple[CheckRecord, ...]
+    checks: tuple[CheckRecord, ...]                     # legacy-compatible view, unchanged
     nodes: tuple[NodeRecord, ...]
     actions_used: int
     action_budget: int
     calls: tuple[CallRecord, ...] = ()
+    predicate_evaluations: tuple[PredicateEvaluation, ...] = ()
     skill_module_id: str | None = None
 ~~~
 
-`node_name`, `cause_call_id` and `skill_module_id` are audit fields; they do not affect governed status.
+`node_name`, `cause_call_id` and `skill_module_id` are audit fields; they do not affect governed status. `RunResult.predicate_evaluations` is the authoritative predicate record list (including `VerifiedEvidence`). `RunResult.checks` is retained as a read-only compatibility view derived from it for existing legacy tests: `stage`, `check`, `node_index`, `revision`, `verdict`, `evidence`, `reason`.
 
 ### 9.4 Ownership matrix
 
-| Concern | Host | ExecutionKernel | Node runtime adapter | Skill author |
-|---|---|---|---|---|
-| Call dispatch | Authorizes, validates scope/arguments, dispatches, owns dedupe/Reconcile | Allocates call id, enforces blocker/budget/declared Capability, calls `HostPort.invoke`, maps result | Passes canonical binding + validated arguments; never calls HostPort | Calls `ctx.use(C.NAME, ...)` only |
-| Mutation tracking | Produces verified MutationRecord/Receipt/proof; owns durable record | Verifies binding, stores one record per dispatched/possible mutation, retains prior mutation, maps commit state | Exposes `commit_state`/`commit_proof` on `UseResult` | May inspect metadata; cannot create or alter records |
-| Receipt verification | Creates Receipt; attests Owner proof | Verifies structural binding to invocation/call/owner/capability; constructs `CommitProof` only after verification | Exposes verified view | No access to HostPort; cannot forge a receipt |
-| Evidence verification | Supplies EvidenceRefs; verifies exact evidence via `verify_evidence` | Calls verification with exact call id/capability/guarantee; records `VerifiedEvidence` | Exposes evidence on `UseResult`; Predicate binding triggers verification | May bind a `UseResult` to a Predicate; cannot supply a raw evidence map |
-| Observation epoch | No Runtime-visible role | Increments revision on mutation dispatch and successful READ; clears Goal passes; tracks latest observation | Enforces status-sensitive output reads at dereference | No epoch control |
-| Action budget | Supplies positive Host budget; enforces authoritative ledger including Reconcile reads | Computes `min(Host, Skill)`, counts Skill dispatches, refunds only proven non-dispatch, refuses before dispatch | Same as legacy | No budget control |
-| UNKNOWN | Reports uncertain dispatch/reconcile honestly | Preserves uncertainty, sets terminal blocker, prohibits further dispatch, never fabricates failure/commit | Can route to a terminal Node; cannot clear the blocker | `ctx.unknown()` is a terminal marker only |
-| Reconcile | Owns exact-operation Reconcile using original Receipt; may consume internal budget | Accepts a reconciled result in the same call reply; blocks UNRESOLVED when still unresolved | Exposes outcome; never initiates Reconcile | No Reconcile API |
-| Goal Predicate | No role beyond Evidence/Owner attestations | Resolves Goal refs, records PASS by revision, enforces stale/incomplete gate | `ctx.succeed()` requests the gate | Evaluates via `ctx.postcondition`; cannot set PASS directly |
-| Terminal outcome | Supplies call/evidence facts | Owns blocker priority and terminal mapping; closes the Run once | Converts return tokens into kernel terminal decisions | `succeed/fail/unknown/stop` only |
+| Concern | Host | ExecutionKernel | Legacy adapter | Node adapter | Skill author |
+|---|---|---|---|---|---|
+| Call dispatch | Authorizes, validates scope/arguments, dispatches, owns dedupe/Reconcile | Allocates call id, enforces blocker/budget/declared Capability, calls `HostPort.invoke`, applies `failure_routes`, maps result | Builds a schemaless `CallPlan`, maps `CallRecord` to `CallResult` | Builds a schema-bound `CallPlan` from `CapabilityBinding`, returns `UseResult` | Calls `ctx.use(C.NAME, ...)` only |
+| Mutation tracking | Produces verified MutationRecord/Receipt/proof; owns durable record | Verifies binding, stores current and prior records separately, maps commit states | Exposes status/output only | Exposes `commit_state`/`prior_commit_state` on `UseResult` | May inspect metadata; cannot create or alter records |
+| Receipt verification | Creates Receipt; attests Owner proof | Verifies structural binding to invocation/call/owner/capability; builds `CommitProof` only after verification | No direct access | Exposes verified view | No access to HostPort; cannot forge a receipt |
+| Evidence verification | Supplies EvidenceRefs; verifies exact evidence | Binds a slot to one call id, verifies one descriptor, records `VerifiedEvidence` | Observation mode verifies all evidence of the latest observation; map mode verifies one per name | Slot-based verification; records `VerifiedEvidence` | May bind a `UseResult` to a Predicate; cannot supply a raw evidence map |
+| Predicate routing | No role | Validates and applies `on_fail`/`on_unknown`; owns blocker mapping | Passes `on_fail`/`on_unknown` through | Passes `on_fail`/`on_unknown` through (normally `None`) | No route control in Node mode |
+| Observation epoch | No Runtime-visible role | Increments revision on mutation attempt and successful READ; clears Goal passes; tracks latest observation | Same kernel | Same kernel | No epoch control |
+| Action budget | Supplies positive Host budget; enforces authoritative ledger including Reconcile reads | Computes `min(Host, Skill)`, counts Skill dispatches, refunds only proven non-dispatch, refuses before dispatch | Same kernel | Same kernel | No budget control |
+| Node/Check trace | No role | Owns `nodes` and `checks`; both adapters call `begin_node`/`end_node` | `@node` wrapper calls kernel trace | runner calls kernel trace | No trace control |
+| UNKNOWN | Reports uncertain dispatch/reconcile honestly | Preserves uncertainty, sets terminal blocker, prohibits further dispatch, never fabricates failure/commit | Same kernel | Can route to a terminal Node; cannot clear the blocker | `ctx.unknown()` is a terminal marker only |
+| Reconcile | Owns exact-operation Reconcile using original Receipt; may consume internal budget | Accepts a reconciled result in the same call reply; blocks UNRESOLVED when still unresolved | Same kernel | Same kernel | No Reconcile API |
+| Goal Predicate | No role beyond Evidence/Owner attestations | Resolves Goal refs, records PASS by revision, enforces stale/incomplete gate | Maps `goal_checks` to synthetic refs | Maps `goal_predicates` to canonical refs | `ctx.succeed()` requests the gate |
+| Terminal outcome | Supplies call/evidence facts | Owns blocker priority and terminal mapping; closes the Run once | Converts outcome to `_finish` | Converts return tokens into kernel terminal decisions | `succeed/fail/unknown/stop` only |
 
-### 9.5 Legacy and Node adapters
+### 9.5 Legacy adapter contract
 
-**Legacy adapter (`ExecutionContext` + `run_procedure`).**
+The legacy adapter is the only place where the existing public API meets the kernel. Its mapping is normative:
 
-- Keeps the existing public methods and `SkillContract` (`goal_checks`, `request_schema: type | None`).
-- Converts each `Check` callable into a `PredicateContract`-like descriptor with identity = the callable object and no Evidence slots.
-- Keeps observation-mode and evidence-map postconditions by mapping them to kernel `evaluate` with the same binding/verification rules.
-- Keeps `@procedure`/`@node`/`@check` decorators and `run_procedure` signatures.
-- Existing tests must pass unchanged except where they would assert the corrected call-id sequence; none currently do.
+~~~python
+class LegacyPredicateRegistry:
+    """Run-local, non-public registry that wraps @check callables."""
+    def bind(self, check: Check, *, phase: PredicatePhase | None) -> PredicateRef: ...
+    def resolve(self, ref: PredicateRef) -> PredicateContract: ...
+    def snapshot_digest(self) -> str: ...
+
+
+def _legacy_plan(
+    capability: Capability,
+    *,
+    observation: bool,
+    failure_routes: Mapping[CallFailureKey, RunStatus] | None,
+    node_name: str | None,
+) -> CallPlan: ...
+def _legacy_evidence_binding(result: CallResult, guarantee: str) -> EvidenceBinding: ...
+~~~
+
+| Legacy input / behavior | Kernel representation | Preserved rule |
+|---|---|---|
+| `SkillContract.capabilities: tuple[Capability, ...]` | `CallPlan(capability=capability, effect=<from capability.mutation>, requested_effect=<observe→READ / operation→MUTATION>, node_name=<active>, input_schema=None, output_schema=None, evidence_guarantees=None, receipt_required=capability.mutation, observation_mode=<observe?>, failure_routes=<routes>)` | The Host remains the only Schema validator on this path; the runtime adds no new Schema requirement. `None` Schema fields are the documented "legacy adapter" case, not a Node-mode option. `capability.mutation != (requested_effect is MUTATION)` records `FAILED:INVALID_CAPABILITY_STAGE`, exactly as today. |
+| `run_procedure` binding checks | Adapter performs the existing checks before constructing the kernel: entry `_ca_kind == "procedure"`, positive Host/Skill budgets, `event_type` equality, legacy `request_schema` type check, non-empty unique `goal_checks`, unique `capability_id`/`callable_id`, and object identity against `installed_capabilities` | All existing `ValueError("BINDING_ERROR: ...")` messages and ordering are preserved; the kernel is only built after they pass. |
+| `Check` callable | `PredicateContract(ref=<run-local synthetic ref>, phase=None, bindings_schema=None, evidence_slots=(), evaluator=check, evaluator_identity=<diagnostic identity>)` | A `@check` remains a plain callable with `(output)` or keyword arguments; no Schema is imposed. |
+| `SkillContract.goal_checks` | One synthetic `PredicateRef` per unique check, registered by `LegacyPredicateRegistry.bind` in declaration order, passed as `goal_predicates` | The unified Goal gate records PASS by ref and revision. `_had_goal_pass` becomes `kernel.had_goal_pass`. |
+| `goal= True/False` on `postcondition` | `apply_predicate_evaluation(..., goal=<bool>)`; `goal=True` requires the ref to be in `goal_predicates` | Legacy `UNDECLARED_GOAL_CHECK` remains a `FAILED` record with no verdict. |
+| `observe(..., failure_routes=...)` / `operation(..., failure_routes=...)` | `CallPlan.failure_routes`; kernel validates and applies them | `NOT_COMMITTED`/`FAILED`/`OUTCOME_UNKNOWN`/`DENIED` keys, non-`SUCCEEDED` statuses, `INVALID_CALL_FAILURE_ROUTES` default. |
+| `precondition(..., on_fail=, on_unknown=)` / `postcondition(..., on_fail=, on_unknown=)` | `evaluate_predicate(..., on_fail=, on_unknown=)`; values are stored in `PredicateEvaluation` and used by `apply_predicate_evaluation` | Defaults `FAILED`/`UNRESOLVED`; invalid route -> `FAILED:INVALID_CHECK_FAILURE_ROUTE`; no route can turn UNKNOWN into SUCCEEDED. |
+| Postcondition **observation mode** (`observation=<latest CallResult>`) | `positional=(output,)`, `evidence=(EvidenceBinding(name=None, call_id=<latest observation>, capability, guarantee=None, require_nonempty=True),)` | Requires the observation to be the latest successful observation; verifies every evidence item; `EVIDENCE_UNAVAILABLE` when none verify. |
+| Postcondition **evidence-map mode** (`evidence={name: (CallResult, guarantee)}`) | `positional=()`, `arguments={name: output}`, `evidence=(EvidenceBinding(name=name, call_id, capability, guarantee, True), ...)` | Each named binding verifies its guarantee; a missing/foreign/duplicate binding fails closed. |
+| Observation identity | Adapter keeps a Run-local `dict[CallResult, int]` mapping the legacy value object to its kernel `call_id`; `eq=False` identity semantics unchanged | Cross-Node/legacy identity checks keep working; no public type changes. |
+| Node trace (`@node` wrapper) | `kernel.begin_node(function.__qualname__, parent_index)` / `kernel.end_node(record, "RETURNED"/"BLOCKED"/"ERROR")` | `NodeRecord.index`, `parent_index`, `status` and `CheckRecord.node_index` remain identical. |
+| Call id | Kernel monotonic sequence | The documented correction replaces `len(self._calls) + 1`; no existing test asserts the defective sequence. |
+| `RunResult` | Kernel `finish()` builds the result; adapter adds the compatibility `CheckRecord` view | Existing tests assert `result.checks[i].stage/check/verdict/...` and keep passing. |
+
+The legacy adapter MUST NOT reimplement `_block`, `_advance`, `_record_mutation`, `_valid_prior_mutation`, `_verify_ref`, `_goal_failure_reason` or `_finish`. It may only translate author-facing types and delegate.
 
 **Node adapter (`NodeExecutionContext` + `run_nodes`).**
 
 - Exposes `input`, `subject`, `use`, `precondition`, `postcondition`, `next`, terminal methods and lowered private helpers.
 - Accepts only a `RegisteredSkill`; it has no `ModuleType` path.
-- Maps `CapabilityBinding`/`PredicateBinding` to the same kernel operations as the legacy adapter.
+- Maps `CapabilityBinding` to a schema-bound `CallPlan` and `PredicateBinding` to the canonical contract; both go through the same kernel operations as the legacy adapter.
 - `ctx.use` returns a `UseResult` view over the kernel `CallRecord`; legacy `observe`/`operation` return the existing `CallResult`.
 - `ctx.next` and terminals return private tokens; the Node runner converts them to kernel terminal operations.
-
-Neither adapter may implement a second `_block`, `_advance`, `_goal_failure_reason`, `_record_mutation`, `_valid_prior_mutation` or `_finish`. Code review MUST reject a Node adapter that copies those methods.
+- `ctx.use` allocates the call id, stores the `UseResult` in the Run-scoped capture store by `capture_id`, and returns the view. `ctx._read_output(capture_id, path)` reads the store; dominance was already proven statically.
 
 ### 9.6 State-transition table shared by both adapters
 
@@ -1552,13 +2109,15 @@ Neither adapter may implement a second `_block`, `_advance`, `_goal_failure_reas
 | READ known non-dispatch (`dispatched=False`) | refunded | unchanged | unchanged | unchanged | unchanged | set per status |
 | READ failure/unknown after dispatch | action kept | unchanged | unchanged | unchanged | unchanged | set per status |
 | MUTATION dispatch attempt | +1 before Host call | +1 before Host call | cleared | cleared | unchanged | none yet |
-| MUTATION COMMITTED | action kept | as advanced | cleared | cleared | append record | none |
-| MUTATION NOT_COMMITTED | action kept | as advanced | cleared | cleared | append record | `FAILED` |
-| MUTATION OUTCOME_UNKNOWN | action kept | as advanced | cleared | cleared | append unknown record | `UNRESOLVED` |
-| MUTATION dedupe (`dispatched=False`) | refunded | unchanged (no new dispatch) | unchanged | unchanged | unchanged (prior record retained) | `FAILED` |
+| MUTATION COMMITTED | action kept | as advanced | cleared | cleared | append current record | none |
+| MUTATION NOT_COMMITTED | action kept | as advanced | cleared | cleared | append current record | `FAILED` |
+| MUTATION OUTCOME_UNKNOWN | action kept | as advanced | cleared | cleared | append unknown current record | `UNRESOLVED` |
+| MUTATION dedupe (`dispatched=False`, prior verified) | refunded | **+1 (already advanced; not rolled back)** | cleared | cleared | unchanged (prior record retained) | `FAILED` (or route) |
+| MUTATION known pre-dispatch failure (`dispatched=False`, no prior) | refunded | +1 (already advanced; not rolled back) | cleared | cleared | unchanged | `FAILED` (or route) |
 | Predicate PASS | unchanged | unchanged | unchanged | add Goal ref if Goal | unchanged | none |
-| Predicate FAIL | unchanged | unchanged | unchanged | unchanged | unchanged | `FAILED` (or legacy route) |
-| Predicate UNKNOWN | unchanged | unchanged | unchanged | unchanged | unchanged | `UNRESOLVED` (or legacy route) |
+| Predicate FAIL | unchanged | unchanged | unchanged | unchanged | unchanged | `FAILED` (or `on_fail`) |
+| Predicate UNKNOWN | unchanged | unchanged | unchanged | unchanged | unchanged | `UNRESOLVED` (or `on_unknown`) |
+| Predicate invalid result/binding | unchanged | unchanged | unchanged | unchanged | unchanged | `FAILED` |
 | Terminal success | unchanged | unchanged | unchanged | unchanged | unchanged | none; outcome SUCCEEDED only if gate passes |
 | Terminal fail/unknown/stop | unchanged | unchanged | unchanged | unchanged | unchanged | as recorded |
 
@@ -1569,11 +2128,15 @@ The kernel MUST also reject any dispatch after `closed` or after a blocker, befo
 Implementation is not accepted until all of the following pass:
 
 1. A kernel unit test suite drives the transition table directly with a Fake Host: every row of Section 8.6 and Section 9.6 is asserted.
-2. A legacy-vs-Node conformance test drives an equivalent scenario through `run_procedure` and `run_nodes` and asserts the same sequence of call statuses, dispatch states, commit states, mutation records, action counts, blocker status/reason and terminal outcome (modulo author-facing names).
-3. A source scan/CI check proves the Node adapter does not define a private copy of the governed methods listed in Section 9.5.
-4. The existing `run_procedure` tests still pass = the extraction did not change legacy semantics.
-5. The call-id conformance test proves monotonic `1..N` IDs across refusals, failures and successes.
-6. A Fake Host that records invocations proves a blocker prevents a second dispatch and that dedupe never submits twice.
+2. A legacy-vs-Node conformance test drives an equivalent scenario through `run_procedure` and `run_nodes` and asserts the same sequence of call statuses, dispatch states, current/prior commit states, mutation records, action counts, blocker status/reason and terminal outcome (modulo author-facing names).
+3. A route-parity test proves `failure_routes`, `on_fail` and `on_unknown` produce the same blocker status and reason through both adapters, including the invalid-route cases.
+4. A postcondition-mode test proves legacy observation mode and evidence-map mode bind and verify Evidence exactly as before, while Node slots use the same `verify_evidence` path.
+5. A source scan/CI check proves the Node adapter does not define a private copy of the governed methods listed in Section 9.5, and that the legacy adapter does not either.
+6. The existing `run_procedure` tests still pass = the extraction did not change legacy semantics. The compatibility `CheckRecord` view is asserted.
+7. The call-id conformance test proves monotonic `1..N` IDs across refusals, failures and successes in both adapters.
+8. A Fake Host that records invocations proves a blocker prevents a second dispatch and that dedupe never submits twice.
+9. A dedupe-revision test proves a MUTATION dedupe advances the revision once and leaves `goal_passes` empty in both adapters (Section 8.8).
+10. A prior-namespace test proves a dedupe reply fills only `prior_*` and never `commit_state`/`mutation`/`receipt`/`output`.
 
 ### 9.8 Reconcile flow in the shared kernel
 
@@ -1646,7 +2209,7 @@ Terminal mapping:
 
 A `FAILED` or `UNRESOLVED` Run still retains every verified MutationRecord, Receipt and Evidence reference created before termination. It never implies rollback.
 
-### 10.4 Action budget (P2-01)
+### 10.4 Action budget (previous-round P2-01)
 
 The action budget rule is fixed as follows:
 
@@ -1667,7 +2230,7 @@ effective = min(invocation.action_budget, max_actions)  otherwise
 - `RunResult.actions_used` counts Skill-originated dispatches only, after refunds. `RunResult.action_budget` is the effective ceiling.
 - Tests must cover: Host-only budget, Skill-only ceiling, both with Skill lower, both with Host lower, exhaustion before Host dispatch, `dispatched=False` refund, Host Reconcile reading the same shared ceiling, and no double counting of internal reads.
 
-## 11. Predicate exception mapping and status refinement (P2-02)
+## 11. Predicate exception mapping and status refinement (previous-round P2-02; new P2-02 is Section 7.8)
 
 ### 11.1 Preserved legacy mapping
 
@@ -1709,7 +2272,7 @@ The validator uses a closed allowlist. Any AST node not listed below is rejected
 |---|---|---|
 | Module | Optional module docstring; exact approved imports; top-level `@node` functions | Executable module statements, classes, nested definitions, dynamic registration, module constants |
 | Imports | `from ca_runtime import node, CallStatus, CommitState, Verdict`; `from contract import C, P` | All other modules, wildcard imports, aliases, relative imports, function-local imports, `__import__` |
-| Functions | Top-level `@node`; exactly one positional `ctx` parameter; no return annotation required | Other decorators, stacked decorators, decorator arguments, defaults, `*args`, `**kwargs`, positional-only, nested functions, lambdas, async |
+| Functions | Top-level `@node`; exactly one positional `ctx` parameter; no annotations and no defaults | Other decorators, stacked decorators, decorator arguments, annotations, defaults, `*args`, `**kwargs`, positional-only, nested functions, lambdas, async |
 | Assignment | One simple name target; direct `ctx.use`, `ctx.precondition`, `ctx.postcondition` result assignment; one assignment per name | Chained, augmented, destructuring, aliasing, `del`, `global`, `nonlocal`, walrus, annotated assignment |
 | Statements | Assignment, standalone intrinsic call statement, `if / elif / else` | `return`, `raise`, `assert`, `pass`, `break`, `continue`, `try`, `except`, `finally`, `with`, loops, `match`, async, `yield` |
 | Expressions | Constants; local names; `ctx.input` and declared request fields; `ctx.subject`; approved output references; `C.NAME`/`P.NAME`; arithmetic `+ - * // %`; comparisons `is`, `is not`, `==`, `!=`, `<`, `<=`, `>`, `>=`; boolean `and/or/not`; unary `+/-`; tuple/list/dict literals; literal-key subscripts | Comprehensions, generators, lambdas, f-strings and all string formatting, slices, star expressions, dynamic attributes, arbitrary object construction, set literals, named expressions |
@@ -1731,7 +2294,7 @@ The validator uses a closed allowlist. Any AST node not listed below is rejected
 - Any attempt to intercept transfer with exception handling or a context manager is rejected before execution.
 - String literals may be used as constants, reason codes and Schema values; string formatting and concatenation are not expression forms. A reason argument must be a string literal or a previously bound string value.
 
-### 12.3 Structural bounds versus execution bounds (P2-03)
+### 12.3 Structural bounds versus execution bounds (previous-round P2-03)
 
 The parser enforces bounded source structure:
 
@@ -1768,7 +2331,7 @@ Therefore v0.1 MUST NOT claim "bounded execution", "safe execution of untrusted 
 
 Every rejected construct produces a `Diagnostic` with code, message and source span. The validator collects all source-locatable errors it can safely report, then raises `SkillValidationError` once. It never partially registers a Node table, never executes a partially validated module, and never downgrades a static error to a runtime branch. `run_nodes` additionally fails closed on any mismatch between the registered artifact and the supplied contract, Host or Invocation.
 
-## 13. MAS Create Fake Host acceptance fixture (P2-04)
+## 13. MAS Create Fake Host acceptance fixture (previous-round P2-04; new P2-08 adds 13.11)
 
 ### 13.1 Boundary and artifact pins
 
@@ -1809,14 +2372,15 @@ The fixture uses a deliberately small test-only binding and Predicate registry. 
 
 | Fixture contract | Exact identity and behavior |
 |---|---|
-| Provider NAS Decode fixture Capability binding | alias `PROTOCOL_NAS_5GSM_DECODE`; owner/provider `ca-client-tools.sbi`; capability `protocol.nas.5gsm.decode`; Callable `ca-client-tools.codec.nas.5gsm.decode`; effect READ; input query Schema `urn:wtlab:ca-client-tools:openamsm:codec-nas-5gsm-decode-query:v3`; output `urn:wtlab:ca-client-tools:openamsm:codec-nas-5gsm-decode-output:v3`; Host guarantee `nas.5gsm.decode-qualified` |
+| Provider NAS Decode fixture Capability binding | alias `PROTOCOL_NAS_5GSM_DECODE`; owner/provider `ca-client-tools.sbi`; capability `protocol.nas.5gsm.decode`; Callable `ca-client-tools.codec.nas.5gsm.decode`; effect READ; input query Schema `urn:wtlab:ca-client-tools:openamsm:codec-nas-5gsm-decode-query:v3`; output `urn:wtlab:ca-client-tools:openamsm:codec-nas-5gsm-decode-output:v3`; Host guarantee `nas.5gsm.decode-qualified`; `private_artifact_slots=("n1_sm",)` |
 | Provider MAS Context READ fixture Capability binding | alias `MAS_CONTEXT_READ`; owner/provider `ca-client-tools.sbi`; capability `openamsm.smf.mas.context.read`; Callable `ca-client-tools.openamsm.smf.mas.context.read`; effect READ; input `urn:wtlab:ca-client-tools:openamsm:mas-context-read-query:v1`; output `urn:wtlab:ca-client-tools:openamsm:mas-context-result:v1`; Host guarantee `mas.context-read` |
 | Owner Capability bindings | 13 aliases `MAS_*` mapped to the exact Owner 1.6.0 Capability objects in Section 13.4 order; each input/output SchemaRef from Section 13.1; effect MUTATION; `receipt_required=True`; Evidence guarantee from Section 13.4 |
 | Fixture request Schema | `urn:ca-runtime-next:fixture:mas-create-request:v1`; object with `additionalProperties: false`; required `supi` (string, `^imsi-[0-9]{1,15}$`), `pduSessionId` (integer 1..15), `dnn` (string), `sNssai` (object `sst` integer, optional `sd` 6-char string), `pduSessionType` (const `IPV4`) |
-| SC-context projection Schema | `urn:ca-runtime-next:fixture:mas-sc-context-projection:v1`; refines `urn:wtlab:ca-client-tools:openamsm:mas-context-result:v1` by requiring `masId: SC`, `status: AVAILABLE`, `context.lifecycle: ESTABLISHED`; records the base Schema digest; does not relax the Provider Schema |
+| SC-context projection Schema | `urn:ca-runtime-next:fixture:mas-sc-context-projection:v1`; refines `urn:wtlab:ca-client-tools:openamsm:mas-context-result:v1` by requiring `masId: SC`, `status: AVAILABLE`, `context.lifecycle: ESTABLISHED`; records the base Schema digest and the `SchemaLocation` of `context`; does not relax the Provider Schema |
 | Request-admitted Predicate bindings Schema | `urn:ca-runtime-next:fixture:mas-create-request-admitted-bindings:v1`; property `request` references the fixture request Schema |
 | NAS-qualified Predicate bindings Schema | `urn:ca-runtime-next:fixture:nas-5gsm-create-request-qualified-bindings:v1`; properties `request` (fixture request Schema) and `decoded` (NAS Decode output Schema); Evidence slot `decoded` |
 | SM-context-established Predicate bindings Schema | `urn:ca-runtime-next:fixture:mas-sm-context-established-bindings:v1`; property `context` references the SC-context projection Schema; Evidence slot `context` uses the Provider result Schema as `value_schema` and the projection as the Predicate binding type |
+| Predicate registry identity | `tests/fixtures/mas_create/predicates.py` and its source SHA-256; three `EvaluatorIdentity` records with `package="mas-create-fixture"`, `module="predicates"`, exact qualnames, `distribution_version=None`, `source_sha256=<file digest>`, `binding_schema_digest=<bindings Schema digest>`. The registry snapshot digest is recorded in the fixture lock and folded into `contract_id`. |
 | `P.MAS_CREATE_REQUEST_ADMITTED` | `test.mas.pdu-session.create.request-admitted`; PRECONDITION; no Evidence slots; evaluator validates the request fields and returns PASS/FAIL only |
 | `P.NAS_5GSM_CREATE_REQUEST_QUALIFIED` | `test.mas.nas-5gsm.create-request-qualified`; POSTCONDITION; Evidence slot `decoded` from the NAS Decode Capability with guarantee `nas.5gsm.decode-qualified`; PASS/FAIL/UNKNOWN behavior in Section 13.8 |
 | `P.MAS_SM_CONTEXT_ESTABLISHED` | `test.mas.sm-context.established`; POSTCONDITION and the sole Goal Predicate; Evidence slot `context` from the MAS Context READ Capability with guarantee `mas.context-read`; evaluates SC / AVAILABLE / ESTABLISHED |
@@ -1839,16 +2403,16 @@ Invocation(
     subject=Subject("imsi-001010000000001"),
     action_budget=20,
 )
-NodeSkillContract(
+build_node_skill_contract(
     event_type="pdu_session.create",
     request_schema=SchemaRef("urn:ca-runtime-next:fixture:mas-create-request:v1", "1"),
-    capabilities=(...13 Owner + 2 Provider bindings...),
-    predicate_registry=(...3 fixture Predicates...),
+    bindings=SkillBindings(...15 CapabilityBinding + 3 PredicateBinding entries...),
+    predicate_registry=FixturePredicateRegistry(...3 fixture Predicates...),
     goal_predicates=(PredicateRef("test.mas.sm-context.established"),),
     max_actions=16,
     schema_registry=(...pinned Owner/Provider + fixture Schemas...),
-    contract_id="<sha256 recorded by the fixture lock>",
 )
+# contract_id is computed by build_node_skill_contract and recorded by the fixture lock.
 ~~~
 
 Effective action budget is `min(20, 16) = 16`. The happy path uses 15 Skill-originated actions and no Host-internal Reconcile READ.
@@ -1946,8 +2510,8 @@ The Fake Host returns these exact values. Every value satisfies the pinned Owner
 Receipt and Evidence conventions for the happy path:
 
 - For call `n` with a MUTATION, the Fake Host returns `MutationRecord(CommitState.COMMITTED, Receipt(ref=f"receipt-{n}", invocation_id="mas-create-node-run-1", call_id=n, owner_id="openamsm.smf.mas", capability_id=<capability id>))`.
-- For every call, it returns `EvidenceRef(ref=f"evidence-{n}", guarantee=<Section 13.4 guarantee>)` and `dispatched=True`.
-- `verify_evidence(invocation, capability, call_id, evidence)` returns exactly `True` iff `evidence.ref == f"evidence-{call_id}"` and the guarantee equals the producing Capability's guarantee; otherwise `False`.
+- For every call, it returns exactly one raw `EvidenceRef(ref=f"evidence-{n}", guarantee=<Section 13.4 guarantee>)` and `dispatched=True`. These are 15 raw descriptors, not 15 verified records.
+- `verify_evidence(invocation, capability, call_id, evidence)` returns exactly `True` iff `evidence.ref == f"evidence-{call_id}"` and the guarantee equals the producing Capability's guarantee; otherwise `False`. The kernel calls it only for the two bound Predicate Evidence slots (Section 8.5).
 - No real network, Owner/Provider process or 5GC behavior is involved.
 
 ### 13.7 Expected RunResult assertions
@@ -1955,18 +2519,21 @@ Receipt and Evidence conventions for the happy path:
 The happy path MUST assert all of:
 
 - `outcome.status is RunStatus.SUCCEEDED`;
-- exactly the 16 Node names and order in Section 13.4;
+- exactly the 16 Node names and order in Section 13.4, and 16 `NodeRecord`s;
 - exactly the 15 call ids `1..15`, Capability IDs and Callable IDs in dispatch order;
 - exactly 15 `CallRecord`s; `dispatch_state is DISPATCHED` for all;
-- 13 MUTATION call records with `call_status is OK`, `commit_state is COMMITTED`, `mutation` and `receipt` present, `commit_proof.source is CURRENT_DISPATCH`, and the Receipt matching call id/Owner/Capability;
+- 13 MUTATION call records with `call_status is OK`, `commit_state is COMMITTED`, `mutation` and current `receipt` present, `commit_proof.source is CURRENT_DISPATCH`, and the Receipt matching call id/Owner/Capability;
 - 2 READ call records with `commit_state is None`, no mutation, no receipt, no commit proof;
+- no call record with any `prior_*` field populated on the happy path;
 - 13 entries in `outcome.mutations`, each COMMITTED and each identical to the corresponding call's `mutation`;
-- exactly 15 `VerifiedEvidence` records, one per Predicate Evidence binding or per READ result as applicable, each resolving to the matching call id and guarantee;
+- **15 raw `EvidenceRef` descriptors** retained across `RunResult.calls` (the sum of `len(record.evidence)`), each with the exact `evidence-{n}` ref and the Section 13.4 guarantee;
+- **exactly 2 `VerifiedEvidence` records**, both in `RunResult.predicate_evaluations`: one in the `P.NAS_5GSM_CREATE_REQUEST_QUALIFIED` evaluation (slot `decoded`, call 1, `predicate_id="test.mas.nas-5gsm.create-request-qualified"`) and one in the Goal `P.MAS_SM_CONTEXT_ESTABLISHED` evaluation (slot `context`, call 15, `predicate_id="test.mas.sm-context.established"`); each resolves to the matching call id and guarantee;
 - the final Goal Predicate evaluated PASS in the last revision;
 - `actions_used == 15`, `action_budget == 16`, `len(HostInvocationLog) == 15`, no Host-internal Reconcile read;
 - the exact argument maps of Section 13.5, compared as canonical JSON (RFC 8785);
 - the exact outputs of Section 13.6 and the exact downstream projections in Section 13.5;
-- no `UseResult` with `NOT_DISPATCHED` and a mutation field, and no `OK + NOT_COMMITTED` combination;
+- no `UseResult` with `NOT_DISPATCHED` and a current mutation field, and no `OK + NOT_COMMITTED` combination;
+- no Skill-visible argument, request, `CallRecord.arguments_digest` input or log line contains the Host-private N1 bytes (Section 13.11);
 - `skill_module_id` equals the recorded source+contract+registry identity.
 
 ### 13.8 N1 Decode consumption and Predicate verdicts
@@ -2014,7 +2581,7 @@ Each scenario drives the real pipeline and kernel with a variant Fake Host reply
 | 5 | Owner mutation verified NOT_COMMITTED | call 3 returns `FAILED` with `MutationRecord(NOT_COMMITTED, Receipt(...))` | `FAILED`; calls = 3; one NOT_COMMITTED mutation preserved; no retry; no call 4 |
 | 6 | Owner mutation OUTCOME_UNKNOWN | call 3 returns `OUTCOME_UNKNOWN` with an un-reconciled Receipt | `UNRESOLVED`; calls = 3; one OUTCOME_UNKNOWN mutation; no call 4; no retry |
 | 7 | Host reconciles to COMMITTED before reply | call 3 internally performs one Reconcile READ and returns `OK` with COMMITTED proof for the original operation | Run completes all 16 Nodes; 13 COMMITTED mutations; Host internal Reconcile reads = 1; `actions_used = 15`; Host authoritative ledger = 16 <= effective 16 |
-| 8 | Deduplicated prior COMMITTED | call 3 returns `FAILED`, `reason="DUPLICATE_MUTATION"`, `prior_mutation=COMMITTED`, `dispatched=False`, no current mutation | `FAILED`; `UseResult.commit_state=COMMITTED`, `commit_proof.source=PRIOR_MUTATION`, no `mutation`, no output; no new mutation record; no call 4; action refunded |
+| 8 | Deduplicated prior COMMITTED | call 3 returns `FAILED`, `reason="DUPLICATE_MUTATION"`, `prior_mutation=COMMITTED`, `dispatched=False`, no current mutation | `FAILED`; `UseResult.commit_state is None`, `UseResult.prior_commit_state is COMMITTED`, `prior_commit_proof.source=PRIOR_MUTATION`, `prior_call_id`/`prior_invocation_id` set, no current `mutation`, no `mutation` field populated, no output; no new current mutation record; no call 4; action refunded; revision advanced by the attempt and not rolled back |
 | 9 | Reconcile remains UNKNOWN | call 3 returns `OUTCOME_UNKNOWN` after an internal Reconcile READ | `UNRESOLVED`; one internal Reconcile read recorded by Host; no later mutation; completed Run is not rewritten later |
 | 10 | Final Goal predicate FAIL | call 15 context output says `lifecycle="RELEASED"`; Predicate FAIL | `FAILED`; 13 committed mutations retained; no `SUCCEEDED` |
 | 11 | Final Goal predicate UNKNOWN | call 15 output lacks typed `context.lifecycle` or Evidence unavailable | `UNRESOLVED`; no `SUCCEEDED` |
@@ -2025,6 +2592,8 @@ Each scenario drives the real pipeline and kernel with a variant Fake Host reply
 | 16 | Missing/mismatched proof | call 3 returns `OK` with a receipt whose `call_id` is wrong, or no mutation proof after dispatch | `UNRESOLVED`; OUTCOME_UNKNOWN mutation recorded; no output; no retry |
 | 17 | Invalid Host accounting | call 3 returns `DENIED` with `dispatched=True` or Evidence | `UNRESOLVED`; no clean safe stop; unknown record retained |
 | 18 | Pre-dispatch invalid argument | source passes an unknown field or wrong type to an Owner MUTATION | Runtime rejects before Host dispatch; `FAILED:CAPABILITY_ARGUMENT_INVALID`; Host log shows no call |
+| 19 | Host-private N1 must not leak | call 1 is inspected for private material | `ctx.use` call 1 arguments are exactly `{}`; no `n1_sm`, raw bytes or artifact ID appears in the request, argument maps, `arguments_digest` input or `RunResult.calls`; the Host resolves the artifact from its private slot |
+| 20 | Evidence count separation | happy path | `sum(len(call.evidence)) == 15` raw descriptors; `len(all VerifiedEvidence) == 2`; neither count is derived from the other |
 
 The fixture MUST NOT claim real Owner/Provider integration from any row. All rows are Fake Host evidence.
 
@@ -2038,6 +2607,8 @@ tests/fixtures/mas_create/
   contract.py           declarations only; not imported or executed by Runtime
   predicates.py         trusted Predicate evaluators (bound package code)
   host_bindings.py      Provider Host Capability bindings (fixture-only)
+  artifacts/
+    n1_sm.bin           fixed Host-private N1 bytes; never read by Skill code
   schemas/
     mas-create-request.schema.json
     mas-sc-context-projection.schema.json
@@ -2052,10 +2623,52 @@ Before acceptance is claimed, a committed fixture lock must record:
 - the exact Owner package identity and CapabilityContracts blob;
 - the exact Provider commit and Schema blob identities;
 - the SHA-256 of every fixture-local Schema, Predicate binding Schema, Predicate registry file and Provider Host binding file;
+- the `predicates.py` source SHA-256 and the three `EvaluatorIdentity` records, so the registry snapshot digest is reproducible;
+- the N1 artifact ID (`fixture-n1-sm-1`) and the SHA-256 of `n1_sm.bin` (Section 13.11);
 - the generated `.pyi` digests;
-- the exact source SHA-256 of the fixture Skill.
+- the exact source SHA-256 of the fixture Skill;
+- `contract_id`, `module_id`, `tree_digest`, `exec_image_digest`, `interpreter_tag` and `grammar_version` from a reference Run.
 
 The acceptance report must state: `Fake Host only; no real Owner, Provider, network, 5GC, YAML E2E or ca-agent-next integration evidence.` Passing this fixture proves the Python authoring/runtime contract against deterministic Host behavior, not CA business correctness or production readiness.
+
+### 13.11 Host-private artifact fixture contract (P2-08)
+
+The NAS Decode query Schema is intentionally empty: raw N1 is not a Skill argument. The Fake Host resolves it from a deterministic private slot.
+
+~~~python
+@dataclass(frozen=True, order=True)
+class FixtureArtifactKey:
+    invocation_id: str
+    capability_id: str
+    callable_id: str
+
+
+@dataclass(frozen=True)
+class PrivateArtifact:
+    artifact_id: str          # fixture-n1-sm-1
+    slot: str                 # "n1_sm"
+    sha256: str
+    content: bytes
+
+
+class FakeHost:
+    def __init__(
+        self,
+        *,
+        session: FakeHostSession,
+        artifacts: Mapping[FixtureArtifactKey, PrivateArtifact],
+    ) -> None: ...
+~~~
+
+Rules:
+
+- The lookup key is exactly `(invocation.id, capability.capability_id, capability.callable_id)`. There is no glob, path search, environment lookup or "first artifact" fallback. A missing key is a Host-side `PRIVATE_ARTIFACT_UNAVAILABLE` result, not a Runtime error.
+- The artifact slot name is declared by `CapabilityBinding.private_artifact_slots` (`("n1_sm",)` for the Decode binding) and is consumed only by the Host. It never appears in `ctx.use` keyword arguments.
+- The fixture commits `artifacts/n1_sm.bin` with fixed bytes and pins its SHA-256 in the fixture lock. A changed artifact fails the fixture test before any Node runs.
+- The Host validates the query arguments against the empty query Schema, injects `n1_sm` into the Provider-side Callable's private slot, and returns only the Decode output. The raw bytes are never written to `HostResult.output`, a `CallRecord`, a diagnostic, a log or `RunResult`.
+- `CallRecord.arguments_digest` is computed over the empty argument map (`{}`), so it is identical for every replay and contains no private material.
+- A replay with the same session and the same artifact store is byte-identical; no test writes the artifact to the repository at run time.
+- Test: the fixture asserts that the request, `ctx.use` argument maps, `history` records and `RunResult.calls` contain no key or value equal to the artifact bytes or artifact ID, and that the Decode Host invocation did carry the private slot internally.
 
 ## 14. Test design and acceptance conditions
 
@@ -2087,6 +2700,11 @@ Positive cases:
 2. Every allowed statement/expression category in Section 12.1 appears in at least one accepted test source, including arithmetic, comparisons, boolean operators, list/tuple/dict literals and literal-key subscripts.
 3. A source at each structural limit boundary passes; one byte/node/depth/Node/capture over each limit fails with the exact diagnostic.
 4. `load_skill_source` reads one explicit file, computes the exact digest and rejects a BOM, non-UTF-8 bytes, an oversized file and a digest mismatch.
+5. `lower_skill` produces one `NodeCode` per Node, exactly the expected `CodeType` count in `module_code.co_consts`, and a stable `exec_image_digest` across two lowerings of the same input.
+6. `register_skill` creates exactly one `types.FunctionType` per Node with `__code__`, `__globals__`, `__defaults__ is None`, `__closure__ is None`, `__kwdefaults__ is None`, `__annotations__ == {}` and no `__wrapped__`.
+7. After the full pipeline, `"procedure" not in sys.modules`, `"contract" not in sys.modules`, no `__pycache__` entry is written, and no module-level statement was executed (a sentinel file/global would be observable if it had run).
+8. `C`/`P` references are absent from the compiled image (folded to capture ids / predicate site ids); `P.NAME` lowering binds the exact canonical `PredicateRef` and no Name lookup reaches a module namespace.
+9. Lowering a validated module twice produces byte-identical `lowered_tree_digest` and `exec_image_digest`.
 
 Negative cases MUST include, each asserting a located `Diagnostic` code:
 
@@ -2094,12 +2712,15 @@ Negative cases MUST include, each asserting a located `Diagnostic` code:
 - wildcard import, alias import, relative import, non-allowlisted module, function-local import, `importlib`, `__import__`, `eval`, `exec`, `compile`;
 - `@node(entry=True)`, `@node()` with arguments, stacked decorators, alias decorator, decorated non-function;
 - Node with zero parameters, extra parameters, defaults, `*args`, `**kwargs`, keyword-only or positional-only parameters;
+- parameter or return annotations (`NODE_SIGNATURE_INVALID`), including an annotation expression with a side effect that would run at function-definition time in ordinary Python;
 - duplicate Node names, multiple entries, zero entries, unreachable Node, cycle, self-transfer, fallthrough, transfer to a string/expression/imported name, terminal call used as an expression;
 - author `return`, `raise`, `assert`, `pass`, `break`, `continue`, `try`, `except`, `except*`, `finally`, `with`, `async with`, `async def`, `await`, `yield`, `yield from`, `match`, loops;
 - lambda, comprehensions, f-strings, slices, star expressions, dynamic attribute access, arbitrary method/function calls, `getattr`, `setattr`, `vars`, `locals`, `globals`, `open`, subprocess/network calls;
 - reassignment, augmented assignment, destructuring, chained assignment, walrus, `del`, `global`, `nonlocal`, aliasing, duplicate capture name;
 - `C.UNKNOWN`, `P.UNKNOWN`, computed C/P attribute, local shadowing of `C`/`P`, capability identity mismatch, unknown Predicate, phase mismatch;
 - unknown output field, open-object field without refinement, non-dominating binding, branch-join ambiguous binding, output read without OK refinement;
+- a validated tree mutated between `validate_skill` and `lower_skill` -> `AST_DIGEST_MISMATCH` and no code object;
+- a hand-constructed `LoweredSkillModule`, altered `slot_table` or altered node code -> `EXEC_IMAGE_INVALID` at registration;
 - a raw imported `ModuleType` passed to `run_nodes` -> `RAW_MODULE_REJECTED`/`REGISTERED_SKILL_REQUIRED`.
 
 Every negative case asserts that no Host invocation occurred and no Node record was created.
@@ -2113,7 +2734,7 @@ Every negative case asserts that no Host invocation occurred and no Node record 
 5. Duplicate names and invalid signatures fail before lowering.
 6. Every `ctx.next` target appears in the Node table; a target mutation attempt is statically impossible.
 7. Terminal Nodes have no outgoing edge; a terminal Node that calls `ctx.next` is rejected or fails closed.
-8. `run_nodes` with a contract that disagrees on event type, request Schema, capability set, installed capability identity, goal set or budget fails before Node 1.
+8. `run_nodes` with a contract that disagrees on event type, request Schema, capability set, installed capability identity, goal set, budget, `bindings_digest` or `interpreter_tag` fails before Node 1.
 
 ### 14.4 Immediate transfer, branch and terminal tests (`tests/test_control_transfer.py`, `tests/test_branching.py`)
 
@@ -2157,6 +2778,16 @@ Every negative case asserts that no Host invocation occurred and no Node record 
 8. `P.NAME` resolves to the exact `PredicateRef`; an unknown alias, duplicate alias, wrong phase and stale registry digest each fail.
 9. The generated `.pyi` is byte-for-byte deterministic across two runs and across processes; the field types match the resolved Schemas; no invented field appears; a drift check fails when a Schema digest changes.
 10. `.pyi` generation does not import or execute the Skill; a source with side-effect attempts still cannot produce a stub without failing validation.
+11. `SchemaLocation(root, "")` and `SchemaLocation(root, "/properties/header")` resolve to the expected inline subschemas of the pinned NAS Decode output; the resolved schema has `declaring_ref == root` and the location is hashable/stable.
+12. `SchemaLocation` for `SC.CREATE_SM_CONTEXT` `sNssai` resolves the inline object without creating a new `SchemaRef`; `SchemaRef` count is unchanged before/after.
+13. A pointer crossing a `$ref` returns the expected `declaring_ref` and continues traversal; a remote `$ref`, an unregistered `urn:` and a `$ref` cycle are rejected.
+14. `field_schema` returns `DECLARED`, `ABSENT`, `OPEN`, `AMBIGUOUS` and `UNSUPPORTED` for the five corresponding fixtures, and the source validator maps each to the exact diagnostic.
+15. A `oneOf`/`anyOf` property declared with incompatible branch schemas is `AMBIGUOUS`, not "first branch wins".
+16. The request, Decode output and Context output validate under `Draft202012Validator` with the registry-only `referencing` registry; a Schema `$ref` to `https://example.invalid/x` fails without network access (the retrieval callback is asserted to raise).
+17. `format` is annotation-only: a `date-time`-annotated string with a wrong format still validates in v0.1, and no fixture uses `format` as a refinement.
+18. Every row of the Section 7.8 refinement table has an accepted case and a rejected case; an unknown keyword in a base or fixture produces `UNPROVABLE`.
+19. `ValidationResult` error ordering is deterministic across two runs and both platforms (sort by path/keyword/message).
+20. `EvaluatorIdentity` change (same ID, changed `source_sha256`) changes the registry snapshot digest, `contract_id` and `module_id`; registering the old module with the new registry fails `PREDICATE_IDENTITY_MISMATCH`.
 
 ### 14.7 `ctx.use()` state-machine tests (`tests/test_use_result_states.py`)
 
@@ -2174,17 +2805,25 @@ Additional assertions:
 8. `call_id` is monotonic across refusals, failures and successes.
 9. `arguments_digest` matches RFC 8785 canonicalization of the dispatched arguments and changes when an argument changes.
 10. A call that violates the output Schema blocks `UNRESOLVED:HOST_OUTPUT_INVALID` and, for a mutation, retains the verified mutation record.
+11. A deduplicated prior COMMITTED call asserts `dispatch_state=NOT_DISPATCHED`, `call_status=FAILED`, `commit_state is None`, `mutation is None`, `receipt is None`, `commit_proof is None`, `prior_commit_state=COMMITTED`, `prior_commit_proof.source=PRIOR_MUTATION`, `prior_call_id == prior_receipt.call_id`, `prior_invocation_id == prior_receipt.invocation_id`, and no output.
+12. A deduplicated prior NOT_COMMITTED call asserts the same shape with `prior_commit_state=NOT_COMMITTED` and `FAILED:RETRY_REQUIRED`.
+13. A prior pending/unknown call asserts `call_status=OUTCOME_UNKNOWN` and `prior_commit_state=OUTCOME_UNKNOWN` with no proof.
+14. A dedupe reply with `dispatched=True`, or a prior record from a different Owner/Capability, fails `UNRESOLVED:INVALID_HOST_DISPATCH_ACCOUNTING` / `INVALID_PRIOR_MUTATION` and never populates current fields.
 
 ### 14.8 Receipt, Commit Proof and Evidence tests (`tests/test_evidence_receipts.py`)
 
 1. A current-dispatch receipt with matching invocation/call/Owner/Capability yields a `CommitProof(CURRENT_DISPATCH)` and a typed `COMMITTED` state.
 2. A current but mismatched receipt (wrong call id, invocation, Owner or Capability) yields `UNRESOLVED`, an OUTCOME_UNKNOWN mutation record if dispatch may have occurred, and no `NOT_COMMITTED`.
-3. A prior-dispatch receipt for dedupe yields `CommitProof(PRIOR_MUTATION)` and no current `mutation`.
-4. `verify_evidence` returning `True` yields `VerifiedEvidence` with exact call id/capability/guarantee; `False`, `None`, an exception and a wrong ref each yield `EVIDENCE_UNAVAILABLE`.
-5. A Predicate Evidence slot bound to a `UseResult` from the wrong Capability, wrong guarantee, non-OK status or a different Run fails before the evaluator.
-6. A verified Evidence set followed by an evaluator exception yields UNKNOWN with `CHECK_EXCEPTION` and retains the verified Evidence in the check record.
-7. A checked `UseResult` is traceable through `RunResult.calls`, `ExecutionOutcome.mutations` and the Predicate check record to the same call id.
-8. No test observes a Receipt, Commit Proof or MutationRecord for a never-dispatched call.
+3. A prior-dispatch receipt for dedupe yields `CommitProof(PRIOR_MUTATION)` in `prior_commit_proof`, no current `mutation`/`commit_state`, and no output.
+4. `verify_evidence` returning `True` yields `VerifiedEvidence` with exact call id/capability/guarantee/predicate_id/revision; `False`, `None`, an exception and a wrong ref each yield `EVIDENCE_UNAVAILABLE`.
+5. A Predicate Evidence slot bound to a `UseResult` from the wrong Capability, wrong guarantee, non-OK status or a different Run fails before the evaluator (`EVIDENCE_NOT_BOUND_TO_CALL` / `EVIDENCE_UNAVAILABLE`).
+6. A verified Evidence set followed by an evaluator exception yields UNKNOWN with `CHECK_EXCEPTION` and retains the verified Evidence in `RunResult.predicate_evaluations`.
+7. A checked `UseResult` is traceable through `RunResult.calls`, `ExecutionOutcome.mutations` and the `PredicateEvaluation` record to the same call id.
+8. No test observes a Receipt, Commit Proof or current MutationRecord for a never-dispatched call.
+9. On the happy-path fixture, `HostResult.evidence` contributes 15 raw descriptors to `RunResult.calls` and `verify_evidence` is called exactly twice; `len(VerifiedEvidence) == 2`.
+10. A raw `EvidenceRef` present in a `CallRecord` is never counted as verified; the two counts are asserted independently.
+11. Two Predicate bindings to the same call each re-call `verify_evidence` and each produce a `VerifiedEvidence` with its own `predicate_id`; the kernel does not memoize.
+12. A stored `VerifiedEvidence`/`UseResult` from Run A cannot be bound in Run B; the binding fails closed and Run B records no verified evidence.
 
 ### 14.9 UNKNOWN, Reconcile and duplicate-dispatch tests (`tests/test_unknown_reconcile.py`)
 
@@ -2215,25 +2854,31 @@ Additional assertions:
 
 ### 14.11 Kernel conformance tests (`tests/test_kernel_conformance.py`)
 
-1. A parameterized transition suite executes every row of Sections 8.6 and 9.6 directly against the kernel and asserts the exact state tuple.
+1. A parameterized transition suite executes every row of Sections 8.6 and 9.6 directly against the kernel and asserts the exact state tuple (current and prior fields).
 2. An equivalent READ/MUTATION/failure scenario driven through `run_procedure` and `run_nodes` yields the same call-status/dispatch-state/commit-state/mutation/action/blocker/terminal sequence.
-3. The legacy test suite passes unchanged (except the documented call-id defect assertion, if any).
-4. A static scan/CI check asserts that the Node adapter does not define duplicate governed methods (`_block`, `_advance`, `_goal_failure_reason`, `_record_mutation`, `_valid_prior_mutation`, `_verify_ref`, `_finish`).
+3. The legacy test suite passes unchanged (except the documented call-id defect assertion, if any), including the `CheckRecord` compatibility view.
+4. A static scan/CI check asserts that neither adapter defines duplicate governed methods (`_block`, `_advance`, `_goal_failure_reason`, `_record_mutation`, `_valid_prior_mutation`, `_verify_ref`, `_finish`).
 5. The action-budget tests in Section 10.4 pass for both adapters.
 6. The call-id test proves monotonic ids in both adapters.
+7. `failure_routes`, `on_fail` and `on_unknown` route-parity tests pass for both adapters and for the invalid-route cases.
+8. Legacy observation mode and evidence-map mode produce the same verified-evidence results and `EVIDENCE_UNAVAILABLE` behavior as before the extraction.
+9. A dedupe mutation attempt advances the revision once and clears goal passes in both adapters; the current fields stay empty and only `prior_*` is populated.
+10. A source scan proves `runtime.py` no longer contains an independent call/mutation/blocker/terminal state machine after extraction: it delegates to `_kernel.py`.
 
 ### 14.12 Full MAS Create Fake Host test (`tests/test_mas_create_fake_host.py`, `tests/test_mas_create_negative_paths.py`)
 
 1. Happy path: all Section 13.7 assertions.
 2. N1 Decode consumption: each Decode field in Section 13.8, with PASS/FAIL/UNKNOWN routing and zero Owner mutations on non-PASS.
-3. All Section 13.9 negative scenarios with exact call counts, mutation counts, action counts, dispatch states, receipts/proofs and terminal statuses.
+3. All Section 13.9 negative scenarios with exact call counts, mutation counts, action counts, dispatch states, current/prior receipts/proofs and terminal statuses.
 4. Exact per-call argument projections and outputs from Sections 13.5 and 13.6, compared as canonical JSON.
 5. Cross-Node binding values: `sessionKeys`, `subSummary`, `upAnchorReady`, `ueAddrAllocated`, `policyAssociationId`, `upIntent`, `n4Seid`, `anTunnelTeid`, `anTunnelIp` equal the exact fixture values.
-6. Evidence/receipt counts: 13 COMMITTED mutations, 15 verified Evidence records, 15 calls.
+6. Evidence/receipt counts: 13 COMMITTED current mutations, 15 raw `EvidenceRef` descriptors, 2 `VerifiedEvidence` records, 15 calls. The raw and verified counts are asserted separately.
 7. Budget: `actions_used == 15`, `action_budget == 16`, Host budget 20, no Reconcile read on the happy path; Reconcile variant consumes the Host ledger as specified.
 8. Final Goal PASS and `SUCCEEDED`; negative variants never produce `SUCCEEDED`.
-9. The fixture test asserts its source SHA-256, contract id, Schema digests and `.pyi` digests against the fixture lock; a changed pin fails the test.
+9. The fixture test asserts its source SHA-256, `contract_id`, `module_id`, `tree_digest`, `exec_image_digest`, `interpreter_tag`, Schema digests and `.pyi` digests against the fixture lock; a changed pin fails the test.
 10. A test asserts the fixture does not perform real network I/O, real Owner/Provider calls or YAML compiler execution.
+11. Host-private artifact test: the Decode call uses an empty argument map, the Host resolves `fixture-n1-sm-1` by `(invocation.id, capability_id, callable_id)`, and no Skill-visible value contains the artifact bytes or ID (Section 13.11).
+12. Predicate identity test: changing `predicates.py` bytes without updating the lock fails the registry digest check before the Run; the three `EvaluatorIdentity` records match the lock.
 
 ### 14.13 CI, determinism and evidence honesty
 
@@ -2244,20 +2889,37 @@ Additional assertions:
 
 ## 15. Implementation sequence after acceptance
 
-Implementation does not begin until this design is independently accepted and the maintainer authorizes the implementation phase. The sequence is chosen so governance semantics are shared before any new author API appears:
+### 15.1 Phase A - independent Python-native implementation
 
-1. **Shared kernel extraction (no new author API).** Extract `ExecutionKernel` and `PredicateEngine` from `ExecutionContext`; keep `run_procedure` behavior; add kernel unit tests, legacy regression tests, call-id correction and the conformance harness. No Node adapter yet.
-2. **Source pipeline.** `SkillSource`, `load_skill_source`, parse limits, diagnostics, construction-guarded artifacts.
-3. **Validator: grammar, Node graph and signatures.** Closed AST allowlist, decorator collection, entry inference, acyclicity/reachability, fallthrough, exact diagnostics.
-4. **Lowering, registration and entry guard.** Private return tokens, constant binding, compiled execution namespace, `RegisteredSkill`, rejection of raw modules, `run_nodes` binding checks.
-5. **Schema registry/resolver and `.pyi`.** Exact ref resolution, refinement validation, request/input/output checks, deterministic stubs.
+Phase A begins only when (a) this design has no unresolved P1 in an independent review, (b) ADR 0004 is accepted by the maintainer, and (c) the maintainer explicitly authorizes implementation. It does not depend on ca-agent-next #197, YAML E2E, ca-agent-next integration, a real Owner/Provider, OpenAMSM, a 5GC or a UE.
+
+The sequence is chosen so governance semantics are shared before any new author API appears:
+
+1. **Shared kernel extraction (no new author API).** Extract `ExecutionKernel` and `PredicateEngine` from `ExecutionContext`; keep `run_procedure` behavior; add kernel unit tests, legacy regression tests, call-id correction, route parity and the conformance harness. No Node adapter yet.
+2. **Source pipeline.** `SkillSource`, `load_skill_source`, `ParseLimits`, diagnostics, construction-guarded artifacts, tree digest.
+3. **Validator: grammar, Node graph and signatures.** Closed AST allowlist, annotation/default rejection, decorator collection, entry inference, acyclicity/reachability, fallthrough, exact diagnostics.
+4. **Lowering, registration and entry guard.** `LoweredSkillModule`, code-object extraction, opcode whitelist, `types.FunctionType` construction, slot injection, `RegisteredSkill`, rejection of raw modules, `run_nodes` binding checks, AST tamper test.
+5. **Schema registry/resolver, `SchemaLocation` and `.pyi`.** Exact ref resolution, `$ref`/pointer rules, refinement validation, request/input/output checks, deterministic stubs.
 6. **Capture, cross-Node namespace, dominance and status refinement.** Statement CFG, inter-Node CFG, dominator analysis, binding facts, field typing.
-7. **Predicate engine and Node contract.** `PredicateContract`/registry, Evidence slot binding, exception mapping, Goal pass recording through the shared kernel.
-8. **Fake Host and fixture artifacts.** Commit the fixture-local request/refinement/Predicate/binding files, generate the lock, implement the Fake Host, run the happy path.
+7. **Predicate engine and Node contract.** `PredicateBinding`/`SkillBindings`, `PredicateContract`/registry, `EvaluatorIdentity`, Evidence slot binding, exception mapping, Goal pass recording through the shared kernel.
+8. **Fake Host and fixture artifacts.** Commit the fixture-local request/refinement/Predicate/binding files, the N1 artifact, the Predicate registry and the lock; implement the Fake Host; run the happy path.
 9. **Negative, UNKNOWN, Reconcile, dedupe, budget and Goal tests.** Every row of Sections 8.6, 9.6, 13.8 and 13.9.
 10. **Independent implementation review, then independent integration review.** Check preservation of Host, Receipt, Evidence, action-budget, replay, Reconcile and Goal semantics; exact-head CI on both platforms.
 
 Each increment is a separate reviewable change. Do not combine the kernel extraction, parser/lowerer and Fake Host into one large PR.
+
+### 15.2 Phase B - external integration gate
+
+The following are outside Phase A and require their own explicit authorization and acceptance evidence:
+
+1. binding the Python-native Runtime into ca-agent-next;
+2. any YAML E2E integration or CA-SL 1.6.0 parity claim;
+3. a real Owner package in a live deployment;
+4. a real Provider package in a live deployment;
+5. OpenAMSM / 5GC / UE integration and real business verification;
+6. release, tag, production readiness or an APPROVE-style claim.
+
+A Phase A Fake Host PASS proves only the internal authoring/runtime contract. It MUST NOT be reported as a Phase B PASS, a YAML E2E PASS or a real Owner/Provider result. The historical sequencing rule that made #197 a prerequisite for Phase A is withdrawn (Section 2.3).
 
 ## 16. Non-goals
 
@@ -2279,25 +2941,33 @@ Each increment is a separate reviewable change. Do not combine the kernel extrac
 
 ## 17. Requirement traceability
 
-### 17.1 P1 and P2 closure (integration review at `047248c`)
+### 17.1 Finding Closure Matrix (second review round)
 
-| Finding | Resolution in this revision | Primary sections | Acceptance tests |
-|---|---|---|---|
-| P1-01 pre-import AST boundary | Source pipeline, `SkillSource`, `ValidatedSkillModule`, `RegisteredSkill`, AST decorator collection, lowered execution image, raw-module rejection, no module side effects | 4, 3.5 | 14.2, 14.3 |
-| P1-02 Schema registry/aliases | `SchemaRef`, `SchemaRegistry`, `SchemaResolver`, Capability input/output bindings, request Schema, Predicate bindings, refinement rules, `C`/`P` resolution, `.pyi` | 7, 3.3-3.5, 6.7 | 14.6 |
-| P1-03 per-call result and evidence | `UseResult`, call id, `DispatchState`, `CommitState`, `MutationRecord`, Receipt, `CommitProof`, Evidence verification, full state table, no-fabrication rules, traceability invariants | 8 | 14.7, 14.8 |
-| P1-04 shared kernel | Single `ExecutionKernel`/`PredicateEngine`, ownership matrix, transition table, adapters, conformance obligations | 9 | 14.11 |
-| P2-01 action budget | Positive-int validation, exact `min(Host, Skill)` rule, refund/Reconcile accounting | 10.4 | 14.11 |
-| P2-02 Predicate exception mapping | Preserved `CHECK_EXCEPTION -> UNKNOWN`, invalid result -> FAILED, evidence-unavailable distinction | 11 | 14.8, 14.9 |
-| P2-03 structural vs execution bounds | Exact structural limits; explicit non-claim for CPU/memory; separate isolation required | 12.3, 12.4 | 14.2 |
-| P2-04 reproducible MAS fixture | Pinned request vector, exact per-call arguments, exact schema-valid outputs, expected states, negative variants, fixture lock | 13 | 14.12 |
-| P2-05 PR #15 disposition | Explicit non-normative/non-mergeable target; owner disposition decision after acceptance; no reuse of its API | 2.1 | Review-level, not runtime test |
+Status vocabulary: **DESIGN-CLOSED** means this revision supplies a concrete, implementable decision and an acceptance basis; it does not mean the design is accepted, implemented or independently verified. Every row remains subject to the next independent reviews.
+
+| Finding | Revised sections (修订章节) | Design decision (设计决定) | Acceptance (验收方式) | Status (状态) |
+|---|---|---|---|---|
+| P1-01 Source → Lower → Register callable | 1.1, 4.1-4.9 (esp. 4.4, 4.6 steps 1-9, 4.8) | Validated AST is deep-copied and digest-checked, rewritten, compiled with `compile()`, Node `CodeType`s extracted and opcode-verified, then turned into `types.FunctionType` with a private, frozen, slot-injected globals dict; C/P/Predicate bindings injected at registration, not at lowering; annotations/defaults/decorators stripped and rejected; no import, no module body, no `.pyc`. Identity chain `SkillSource -> Parsed -> Validated -> Lowered -> Registered` with `tree_digest`, `lowered_tree_digest`, `module_id`, `exec_image_digest`, `exec_namespace_digest`. | §14.2 positive 5-9 and negative `AST_DIGEST_MISMATCH` / `EXEC_IMAGE_INVALID` / annotation cases; §14.3; §9.7. | DESIGN-CLOSED |
+| P1-02 SchemaRegistry, PredicateBinding, SchemaLocation | 3.4, 3.5, 7.1-7.3, 7.6, 6.7 | `PredicateBinding(alias, ref, contract_digest)` and frozen `SkillBindings` alias maps; duplicate/override/identity rules; `SchemaLocation(root, pointer)` with `ResolvedSchema`/`FieldLookup` and `$ref`-transparent pointer walking; no synthetic `SchemaRef` for inline objects; `.pyi` consumes locations; bindings digest in `contract_id`. | §14.6 items 1-15, 18, 20; §14.2 alias negatives; §14.5 field cases. | DESIGN-CLOSED |
+| P1-03 per-call versus prior state | 3.2, 8.2-8.11, 9.2, 9.6, 13.7, 13.9 row 8 | Current attempt owns `commit_state`/`mutation`/`receipt`/`commit_proof`; dedupe/reconcile owns `prior_*` plus `prior_call_id`/`prior_invocation_id`. `NOT_DISPATCHED` has no current mutation state; historical COMMITTED is not a new effect; historical NOT_COMMITTED is not a retry license; prior UNKNOWN stays UNKNOWN. New invariant set and full table replace the contradictory rows. | §14.7 items 1-14; §14.8 items 3, 8; §14.9 items 7-9; §14.12 negative row 8. | DESIGN-CLOSED |
+| P1-04 single kernel and legacy adapter | 9.1-9.7 (esp. 9.3 `CallPlan`, 9.5 mapping table) | One `ExecutionKernel`/`PredicateEngine`. Adapter-neutral `CallPlan` carries optional Schema/guarantee fields (`None` = legacy, unchanged behavior). Legacy `Capability` → `CallPlan`; legacy `Check` → run-local synthetic `PredicateContract`; goal checks → unified Goal gate; `failure_routes` and `on_fail`/`on_unknown` carried into kernel and applied in one place; observation-mode and evidence-map postconditions mapped to `EvidenceBinding`; Node records/checks owned by the kernel. | §14.11 items 1-10; existing `run_procedure` suite; route-parity and postcondition-mode tests. | DESIGN-CLOSED |
+| P1-05 Evidence quantity and verification | 8.5, 13.6, 13.7, 14.8, 14.12 | Lazy verification retained. 15 raw Host `EvidenceRef`s are retained per call and are never counted as verified; exactly 2 `VerifiedEvidence` records are produced by the two Predicate Evidence slots (Decode, Goal Context), with `predicate_id` and `revision`. No cross-call/Run/stale reuse; Goal blocks on unavailable evidence. | §14.8 items 4-12; §14.12 item 6 and row 20 of §13.9. | DESIGN-CLOSED |
+| P1-06 implementation phase gate | 2.3, 15.1-15.2, ADR 0004 "Phase gates", architecture.md status note, Issue #13 revision | Two phases: Phase A (independent Python-native implementation) requires only design closure + ADR acceptance + maintainer authorization; Phase B (ca-agent-next/YAML E2E/real Owner/Provider/5GC) remains separately gated. The older wait-for-#197 rule is explicitly superseded. | Document/governance consistency check across the four files and Issue #13; no runtime test applies. | DESIGN-CLOSED |
+| P2-01 JSON Schema 2020-12 | 7.1, 7.9, 7.7 | Draft 2020-12 only; `jsonschema>=4.23,<5` `Draft202012Validator`; `referencing>=0.35,<1` registry-only `$ref`; remote retrieval raises; `oneOf`/`anyOf`/`allOf` native; `format` annotation-only; `rfc8785>=0.1.4,<0.2` for canonical JSON; dependencies added in the implementation PR, not this design PR. | §14.6 items 16-19; registry conflict/remote-ref negatives. | DESIGN-CLOSED |
+| P2-02 Schema refinement | 7.6, 7.8 | Explicit refinement relation with per-keyword allow/reject table; `PROVEN`/`REJECTED`/`UNPROVABLE`; unknown keyword is `UNPROVABLE`; no guessing, no regex containment, no union restructuring. | §14.6 item 18 (one accept + one reject per row). | DESIGN-CLOSED |
+| P2-03 Predicate implementation identity | 3.4, 7.10, 7.5 | `EvaluatorIdentity` (package, module, qualname, version, source SHA-256, binding Schema digest) is mandatory; registry snapshot digest covers evaluator identity; it flows into `contract_id` and `module_id`. | §14.6 item 20; changed-evaluator registration failure. | DESIGN-CLOSED |
+| P2-04 dedupe vs Observation revision | 8.8, 9.6, 9.7, 13.9 row 8 | Decision A: preserve legacy. A mutation dispatch attempt advances the revision once before the Host call and is not rolled back on `dispatched=False`; goal passes stay cleared. The earlier "dedupe leaves revision unchanged" statement is withdrawn. | §14.11 item 9; §14.9 dedupe tests; legacy conformance. | DESIGN-CLOSED |
+| P2-05 interpreter identity | 7.11, 4.1, 4.4, 9.2 | Supported CPython 3.11 (CI gate), 3.12/3.13 supported; 3.10-/3.14+/PyPy unsupported; `GRAMMAR_VERSION="python-native-v0.1"`; `interpreter_tag` in artifacts and digests; no serialization/caching, so cross-version reuse is impossible by construction. | §14.2 item 5-9; §14.3 item 8 (`INTERPRETER_MISMATCH`); implementation PR tightens `requires-python`. | DESIGN-CLOSED |
+| P2-06 missing referenced types | 4.1 (`SourceOrigin`, `ParseLimits`), 4.3 (`ValidationResult`, `ParsedSkillModule`), 3.5 (`SkillBindings`), 9.3 (`PredicateEngine`/`CallPlan`/`EvidenceBinding`), 4.4 (`LoweredSkillModule`), 17.5 ownership table | Every referenced type is defined or explicitly marked implementation-private with owner, lifetime and visibility. | §17.5 table review + `17.3` index. | DESIGN-CLOSED |
+| P2-07 204-assertion evidence | 0, review record `docs/reviews/2026-12-09-python-native-v0.1-design-closure-self-review.md` | The 204 local assertions are removed as acceptance evidence. They were author-side ad-hoc checks, not CI, not independent, not Runtime tests and not Fake Host tests. The durable reproduction mechanism is the committed fixture lock. | Document review; no claim is made in this PR. | DESIGN-CLOSED |
+| P2-08 Host-private N1 artifact | 7.4 (`private_artifact_slots`), 13.10, 13.11, 13.9 row 19, 14.12 item 11 | Deterministic `(invocation.id, capability_id, callable_id)` lookup, committed `n1_sm.bin` with SHA-256, Host-side slot injection, no private material in Skill arguments/records/logs, replay-stable. | §14.12 item 11; §13.9 row 19. | DESIGN-CLOSED |
+| P2-09 PR #15 lifecycle | 2.1, 16, ADR 0004 | Unchanged: PR #15 stays OPEN / Draft, non-normative, not a merge target, API not reused; disposition is a maintainer decision after ADR 0004 acceptance; this PR does not touch it. | Review-level confirmation; no change performed. | DESIGN-CLOSED |
 
 ### 17.2 The twelve required design questions
 
 | # | Question | Answer location | Executable acceptance |
 |---:|---|---|---|
-| 1 | Complete lifecycle from source to Run | 1.1, 4.1-4.7 | 14.2, 14.3 |
+| 1 | Complete lifecycle from source to Run | 1.1, 4.1-4.9 | 14.2, 14.3 |
 | 2 | How `@node` is assembled automatically | 4.5, 5.1 | 14.2, 14.3 |
 | 3 | How the entry Node is discovered | 5.1, 5.2 | 14.3 |
 | 4 | How `ctx.use()` checks arguments and Schema | 7.4, 7.7, 8.9 | 14.6, 14.7 |
@@ -2306,7 +2976,7 @@ Each increment is a separate reviewable change. Do not combine the kernel extrac
 | 7 | How branch dominance analysis works | 6.3-6.5 | 14.5 |
 | 8 | How UNKNOWN prevents later mutations | 8.6, 9.6, 10.2 | 14.9 |
 | 9 | How Host performs Reconcile | 9.8, 10.2 | 14.9 |
-| 10 | How Receipt, Commit Proof and Evidence are verified | 8.4, 8.5, 8.10 | 14.8 |
+| 10 | How Receipt, Commit Proof and Evidence are verified | 8.4, 8.5, 8.11 | 14.8 |
 | 11 | How Goal PASS is determined | 10.3 | 14.10 |
 | 12 | How the full MAS Create Fake Host is independently verified | 13, 14.12 | 14.12 |
 
@@ -2314,13 +2984,15 @@ Each increment is a separate reviewable change. Do not combine the kernel extrac
 
 | Artifact | Defined in |
 |---|---|
-| `SkillSource`, `ParsedSkillModule`, `ValidatedSkillModule`, `LoweredSkillModule`, `RegisteredSkill`, `NodeHandle` | 4.1, 4.3, 4.4 |
-| `NodeSkillContract`, `CapabilityBinding`, `PredicateBinding`, `PredicateRef`, `PredicateContract`, `PredicateEvidenceSlot`, `PredicateRegistry` | 3.3, 3.4, 7.4 |
-| `SchemaRef`, `SchemaDefinition`, `SchemaRegistry`, `SchemaResolver` | 7.1-7.3 |
-| `UseResult`, `CallRecord`, `DispatchState`, `CapabilityEffect`, `CommitProof`, `VerifiedEvidence` | 8.2-8.5 |
-| `ExecutionKernel`, `Blocker`, `PredicateEvaluation`, `RunResult` additive fields | 9.2-9.3 |
+| `SkillSource`, `SourceOrigin`, `ParseLimits`, `ParsedSkillModule`, `ValidationResult` | 4.1, 4.3, 7.3 |
+| `ValidatedSkillModule`, `ValidatedNode`, `CaptureDef`, `PredicateSite`, `ControlFlowGraph`, `BindingFact` | 4.3 |
+| `LoweredSkillModule`, `NodeCode`, `CodeSlot`, `NodeHandle`, `RegisteredSkill` | 4.4 |
+| `NodeSkillContract`, `SkillBindings`, `CapabilityBinding`, `PredicateBinding`, `PredicateRef`, `PredicateContract`, `PredicateEvidenceSlot`, `EvaluatorIdentity`, `PredicateRegistry` | 3.3, 3.4, 3.5, 7.4 |
+| `SchemaRef`, `SchemaDefinition`, `SchemaRegistry`, `SchemaResolver`, `SchemaLocation`, `ResolvedSchema`, `FieldLookup`, `FieldStatus` | 7.1-7.3 |
+| `UseResult`, `CallRecord`, `DispatchState`, `CapabilityEffect`, `CommitProof`, `VerifiedEvidence`, `EvidenceBinding` | 8.2-8.5 |
+| `ExecutionKernel`, `Blocker`, `CallPlan`, `CallFailureKey`, `PredicateEvaluation`, `PredicateEngine`, `RunResult` additive fields | 9.2-9.3 |
 | `Diagnostic`, grammar and limits | 4.9, 12.1-12.3 |
-| MAS request/outputs/arguments/verdicts | 13.3-13.9 |
+| MAS request/outputs/arguments/verdicts/private artifact | 13.3-13.11 |
 | Test files and cases | 14 |
 
 ### 17.4 Invariant checklist for the implementer
@@ -2332,31 +3004,47 @@ Before opening an implementation PR, the implementer MUST be able to point to a 
 3. A transfer cannot be intercepted by authored exception/context-manager/helper syntax.
 4. Binding-level dominance is enforced, not Node-level reachability.
 5. Business output reads require an OK refinement.
-6. `C`/`P` aliases bind to exact canonical objects.
-7. Schema identity is exact and versioned; a fixture cannot replace a canonical Schema.
+6. `C`/`P` aliases bind to exact canonical objects; a duplicate or local override fails.
+7. Schema identity is exact and versioned; a fixture cannot replace a canonical Schema; an inline object is a `SchemaLocation`, not a new `SchemaRef`.
 8. Every `UseResult` has a call id and `RunResult.calls` entry.
-9. Never-dispatched calls have no mutation/receipt/proof/commit state.
-10. `NOT_COMMITTED` requires a verified receipt and proof.
-11. `OUTCOME_UNKNOWN` blocks every later dispatch.
-12. Receipt and Evidence verification use the exact call id.
-13. The Node adapter and legacy adapter share one kernel.
-14. Goal PASS is epoch-sensitive; stale passes cannot succeed.
-15. The effective action budget is `min(Host, Skill)`.
-16. The MAS fixture request, arguments, outputs and states are reproducible.
-17. The Fake Host fixture is not described as real E2E evidence.
+9. Never-dispatched calls have no **current** mutation/receipt/proof/commit state/output.
+10. A prior mutation is exposed only through `prior_*` and verified with `ProofSource.PRIOR_MUTATION`.
+11. `NOT_COMMITTED` requires a verified receipt and proof.
+12. `OUTCOME_UNKNOWN` blocks every later dispatch.
+13. Receipt and Evidence verification use the exact call id; raw EvidenceRefs are not verified evidence.
+14. The Node adapter and legacy adapter share one kernel, one revision rule and one route mapper.
+15. Goal PASS is epoch-sensitive; stale passes cannot succeed.
+16. The effective action budget is `min(Host, Skill)`.
+17. The MAS fixture request, arguments, outputs, private artifact and states are reproducible.
+18. The Fake Host fixture is not described as real E2E evidence.
+
+### 17.5 Implementation-private type ownership (P2-06)
+
+| Type | Owner | Lifetime | Visibility |
+|---|---|---|---|
+| `_PARSE_TOKEN`, `_VALIDATE_TOKEN`, `_LOWER_TOKEN`, `_REGISTER_TOKEN` | authoring module | process | module-private sentinel objects |
+| `ParsedSkillModule.tree`, `ValidatedSkillModule.tree` | authoring module | artifact lifetime | private attribute; callers use validated views, never mutate |
+| `_NodeTransfer`, `_NodeTerminal` | nodes module | Run | private to lowered code and runner |
+| `NodeExecutionContext` | nodes module | one Run | private; Skill source receives it as `ctx` |
+| `ExecutionKernel`, `PredicateEngine`, `CallPlan`, `EvidenceBinding`, `Blocker` | `_kernel.py` / `_predicate.py` | one Run | private |
+| `LegacyPredicateRegistry` | `runtime.py` | one Run | private |
+| `RegistrySchemaResolver` | authoring/schema module | one contract | private; exposed only as the `SchemaResolver` protocol |
+| `NodeRecord`, `CheckRecord` compatibility view | `runtime.py` | Run/RunResult | `NodeRecord` public as today; `CheckRecord` derived |
+| `SkillValidationError` | authoring module | failure | public exception carrying `Diagnostic`s |
 
 ## 18. Open items and explicit non-claims
 
 This revision closes the design-level P1/P2 findings, but the following remain open and are NOT claimed complete:
 
 1. **No implementation exists.** The kernel extraction, source pipeline, validator, lowerer, Node runner, Schema resolver, Predicate engine, `.pyi` generator and Fake Host are design targets. PR #16 remains documentation-only.
-2. **No Fake Host acceptance pass is claimed.** The fixture-local request Schema, projection Schema, three Predicate binding Schemas, Predicate registry, Provider Host binding file and fixture lock are not created by this revision. Section 13 fixes their IDs and behavior; implementation must materialize and hash-lock them before acceptance.
-3. **No independent review of this revision yet.** Prior reviews are COMMENT reviews. This revision requires a new exact-head independent review and the maintainer's decision; this document does not APPROVE or freeze itself.
-4. **Sequencing gate remains open.** ca-agent-next #197 is not complete. This design-only closure was performed under explicit maintainer instruction; implementation and E2E work remain gated.
+2. **No Fake Host acceptance pass is claimed.** The fixture-local request Schema, projection Schema, three Predicate binding Schemas, Predicate registry, Provider Host binding file, N1 artifact and fixture lock are not created by this revision. Section 13 fixes their IDs and behavior; implementation must materialize and hash-lock them before acceptance.
+3. **No independent review of this revision yet.** Prior reviews are COMMENT reviews. This revision requires a new exact-head independent review (implementation feasibility, then cross-artifact integration) and the maintainer's decision; this document does not APPROVE or freeze itself.
+4. **Phase A is not yet authorized.** The design closes the sequencing contradiction, but implementation still requires ADR 0004 acceptance and an explicit maintainer authorization. Phase B (ca-agent-next, YAML E2E, real Owner/Provider, OpenAMSM/5GC) remains separately gated.
 5. **PR #15 disposition is an owner decision.** This revision records the rule (non-normative, not a merge target, not reusable for v0.1) but does not close or modify PR #15.
 6. **No security isolation and no CPU/memory bound.** v0.1 executes trusted source only. AST restrictions do not replace an OS/process sandbox. A future untrusted-code or bounded-execution requirement needs a separate design.
 7. **No real integration evidence.** The MAS Create fixture is a deterministic Fake Host authoring/runtime acceptance case, not real Owner/Provider/5GC or YAML E2E evidence.
 8. **No merge/Ready/release/Tag.** PR #16 stays OPEN / Draft, ADR 0004 stays Proposed, and no design freeze is declared.
+9. **Design-level residual risk.** The dominance analysis and the JSON Schema refinement checker have equivalent implementations; the accept/reject behavior is pinned by §14.5 and §14.6, but the implementer must still choose an algorithm. This is a design-complete, implementation-choice risk, not a missing semantic.
 
-The companion self-review record for independent-implementation feasibility is committed at `docs/reviews/2026-12-09-python-native-v0.1-design-closure-self-review.md`. It is a self-assessment by the design author, not an independent review.
+The companion self-review record for this revision is committed at `docs/reviews/2026-12-09-python-native-v0.1-design-closure-self-review.md`. It is a self-assessment by the design author, not an independent review.
 
