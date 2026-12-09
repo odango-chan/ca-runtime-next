@@ -1,4 +1,4 @@
-# CA Runtime Next — Architecture Baseline
+﻿# CA Runtime Next 鈥?Architecture Baseline
 
 - **Status:** working prototype implementation
 - **Scope:** Python-native execution of an already selected and bound Skill Procedure
@@ -6,7 +6,7 @@
 
 This document records the Runtime boundary and the current prototype API. Tests establish only the behavior they exercise; no production integration or security isolation is implied.
 
-**Status note (2026-12-09):** this baseline describes the current `run_procedure` prototype and its tests. The proposed v0.1 Node-mode design in PR #16 / ADR 0004 (still OPEN / Draft, not accepted) would add a source load/parse/validate/lower/register pipeline and a Node authoring surface for a future independent implementation slice. That proposal does not change the current code path, `main`, ADR 0001 or the guarantees described below. The v0.1 work is split into **Phase A** (independent Python-native implementation in this repository: shared kernel, AST pipeline, SchemaRegistry, Node Runtime, Fake Host and internal MAS Create acceptance) and **Phase B** (ca-agent-next integration, YAML E2E, real Owner/Provider/5GC). Phase A is gated only on design acceptance and explicit maintainer authorization; ca-agent-next #197 is **not** a prerequisite for Phase A. Phase B remains separately gated and authorized. If the amendment is accepted, the shared-kernel section below is the intended internal integration point; until then this document remains the current baseline.
+**Status note (2026-12-09):** this baseline describes the current `run_procedure` prototype and its tests. The proposed Python-native Runtime v0.1 in PR #16 / ADR 0004 (still OPEN / Draft, not accepted) is a **new, independent Runtime**, not a refactor or compatibility extension of this baseline. It will live in a separate `ca_runtime_native` package with its own model types, `HostPort` protocol, `ExecutionKernel` and `PredicateEngine`; it does not import `ca_runtime`, does not read YAML Skills or artifacts, and does not modify this code path, `main`, ADR 0001 or the guarantees described below. The v0.1 work is split into **Phase A** (independent Python-native implementation in this repository: native kernel and Predicate engine, AST pipeline, SchemaRegistry, Node Runtime, Fake Host and internal MAS Create acceptance) and **Phase B** (ca-agent-next integration, YAML E2E, real Owner/Provider/5GC). Phase A is gated only on design acceptance, ADR 0004 acceptance and explicit maintainer authorization; ca-agent-next #197 is **not** a prerequisite for Phase A. Phase B remains separately gated and authorized. The subsection 3.1 below records the boundary between the current baseline and the proposed native Runtime; this baseline itself does not change.
 
 ## 1. Design goals
 
@@ -22,21 +22,21 @@ This document records the Runtime boundary and the current prototype API. Tests 
 
 ~~~text
 my-skill/
-├── SKILL.md
-├── scripts/
-│   ├── when.py
-│   ├── contract.py
-│   ├── procedure.py
-│   ├── tools/       # optional Skill-local tools
-│   └── lib/         # optional Skill-local helpers
-├── tests/           # optional; expected for executable Skills
-│   ├── conftest.py
-│   ├── test_procedure.py
-│   └── fixtures/
-├── evals/           # optional LLM/behavioral evaluations
-│   └── ...
-├── references/
-└── assets/
+鈹溾攢鈹€ SKILL.md
+鈹溾攢鈹€ scripts/
+鈹?  鈹溾攢鈹€ when.py
+鈹?  鈹溾攢鈹€ contract.py
+鈹?  鈹溾攢鈹€ procedure.py
+鈹?  鈹溾攢鈹€ tools/       # optional Skill-local tools
+鈹?  鈹斺攢鈹€ lib/         # optional Skill-local helpers
+鈹溾攢鈹€ tests/           # optional; expected for executable Skills
+鈹?  鈹溾攢鈹€ conftest.py
+鈹?  鈹溾攢鈹€ test_procedure.py
+鈹?  鈹斺攢鈹€ fixtures/
+鈹溾攢鈹€ evals/           # optional LLM/behavioral evaluations
+鈹?  鈹斺攢鈹€ ...
+鈹溾攢鈹€ references/
+鈹斺攢鈹€ assets/
 ~~~
 
 `SKILL.md` and explicitly referenced resources are the general Agent entry points. The Skill ID is the `name` field in `SKILL.md` frontmatter; it must be present and unique among installed Skills. A missing or duplicate ID is `BINDING_ERROR`. `ca run` reads the same ID from the explicitly targeted Skill; IDs are never derived from directory names. The three Python entry modules are consumed by CA tooling. `@check` is a core authoring decorator, not a separate Runtime entry point; check functions are not a separate entry module: define them in `procedure.py` or import them from an optional helper module. Optional `scripts/tools/` and `scripts/lib/` hold Skill-local helpers under the same purity rules as Procedure. `checks.py` is optional and has no special loader convention.
@@ -98,7 +98,7 @@ A pytest PASS means only that the test assertions passed in that test environmen
 
 ## 3. Runtime components and Host port
 
-The call chain is `Procedure → ExecutionContext → HostPort → Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership and the Skill action ceiling, orchestrates stages, validates `@check` results, and records the actual path. Host validates Invocation and bindings, owns authorization, the effective action-budget ledger (including Host-owned Reconcile READs), Evidence and Receipt verification, reconciliation, and the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Network transport, protocol codecs and ingress remain separate adapters outside Runtime.
+The call chain is `Procedure 鈫?ExecutionContext 鈫?HostPort 鈫?Provider/Owner`. Runtime loads the bound Procedure, checks Capability membership and the Skill action ceiling, orchestrates stages, validates `@check` results, and records the actual path. Host validates Invocation and bindings, owns authorization, the effective action-budget ledger (including Host-owned Reconcile READs), Evidence and Receipt verification, reconciliation, and the external response or delivery. Provider implements the Callable. Owner attests facts and resolves Mutation status. Network transport, protocol codecs and ingress remain separate adapters outside Runtime.
 
 ~~~python
 class HostPort(Protocol):
@@ -119,24 +119,24 @@ class HostPort(Protocol):
     ) -> bool: ...
 ~~~
 
-`HostResult` is the Host-validated response for one call: `status`, `output`, verified `evidence`, a current `mutation` or `prior_mutation` proof, a diagnostic `reason`, and `dispatched` accounting. Authorization, Provider dispatch, deduplication and Reconcile remain internal Host responsibilities; they are not separate methods exposed to the Skill Runtime.
+`HostResult` is the Host-validated response for one call: `status`, `output`, raw `evidence` descriptors (`tuple[EvidenceRef, ...]` returned for that exact call), a current `mutation` or `prior_mutation` proof, a diagnostic `reason`, and `dispatched` accounting. Returned `EvidenceRef` descriptors are **not** verified evidence: Runtime verification through `HostPort.verify_evidence` is what produces a `VerifiedEvidence` record in the proposed v0.1 design (and is the lazy verification step in the current Runtime). Authorization, Provider dispatch, deduplication and Reconcile remain internal Host responsibilities; they are not separate methods exposed to the Skill Runtime.
 
 `Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request is recorded as `DENIED` without dispatch; the Host result marks this as pre-dispatch so Runtime does not consume a Skill action. Host consumes the grant, enforces the Mutation guard and effective action budget, validates Provider results, and checks Receipt/Evidence binding before exposing a result. Host-owned Reconcile READs consume the same effective budget and are tracked in the Host ledger. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. Any external side effect initiated by Skill code must be represented by a declared Capability and invoked through HostPort. Runtime exposes no direct network, filesystem or subprocess API, but the current Python process is not sandboxed; this is an authoring constraint, not an enforced security boundary. Runtime counts Skill-originated dispatches; Host remains authoritative for the total including internal Reconcile actions.
 
-### 3.1 Shared execution kernel (v0.1 design target)
+### 3.1 Independent Python-native Runtime v0.1 (separate, not integrated)
 
-The proposed v0.1 design requires the governed state machine to be extracted from `ExecutionContext` into one private internal kernel used by both author adapters. This subsection records the intended integration point; it does not claim the extraction exists on `main`.
+The proposed Python-native Runtime v0.1 is a **new and independent Runtime**, not a refactor of the current `ExecutionContext`. It will be implemented in a separate `ca_runtime_native` package and does not share code, state or tests with this baseline.
 
-- **Kernel-owned state:** action budget ledger for Skill-originated dispatches, call sequence and call records, revision/Observation epoch, latest successful Observation, current mutation records and prior mutation, Goal passes and the blocker. The blocker priority and terminal mapping are exactly the current behavior.
-- **Kernel-owned operations:** Capability dispatch, HostResult/mutation proof validation, Receipt structural binding and Commit Proof derivation, Evidence verification, Predicate result ingestion, Goal gate and terminal outcome. The adapter-neutral `CallPlan` carries the optional Schema/guarantee fields that are `None` on the legacy path, so the legacy behavior is preserved without a second state machine.
-- **Current versus prior state:** a call record separates this call's `commit_state`/`mutation`/`receipt`/`commit_proof` from a verified deduplication/reconcile record exposed only through `prior_*`. A never-dispatched call has no current mutation state; historical COMMITTED is not a new effect and historical NOT_COMMITTED is not a retry license.
-- **Adapter-owned surface:** `ExecutionContext` keeps the legacy `observe`/`operation`/`precondition`/`postcondition` API and `SkillContract`; the Node adapter exposes `ctx.use`/`ctx.precondition`/`ctx.postcondition`/`ctx.next` and `NodeSkillContract`. Adapters may translate types and views; they must not reimplement the governed operations. Legacy `failure_routes` and `on_fail`/`on_unknown` are carried into the kernel and applied in one place.
-- **Schema boundary:** the v0.1 design uses `SchemaLocation(root, pointer)` for inline nested objects (for example NAS Decode `header`/`projection` and Owner `sNssai`) instead of inventing canonical SchemaRefs. Inline field typing, `.pyi` generation and validation resolve through the same immutable registry.
-- **Evidence accounting:** Host-returned `EvidenceRef` descriptors are retained per call and are not verified evidence. `VerifiedEvidence` is produced lazily only when a Predicate Evidence slot is bound; the fixture expects 15 raw descriptors and 2 verified records, not 15 verified records.
-- **Host-owned boundary:** authorization, actual dispatch, Owner proof, Receipt creation, Reconcile, Host-private artifact slots (for example the NAS N1 material) and the authoritative budget ledger including internal Reconcile reads remain unchanged.
-- **Conformance:** the extraction is accepted only when the existing `run_procedure` tests still pass and a legacy-vs-Node conformance test proves the same call/dispatch/commit/blocker/action/terminal sequence for an equivalent scenario, including `failure_routes`, `on_fail`/`on_unknown`, observation-mode and evidence-map postconditions, and the shared dedupe/revision rule. The full design is in `docs/design/python-native-skill-authoring-v0.1.md` Section 9 and Section 17.1.
+- **Own execution kernel.** The native Runtime has exactly one `ExecutionKernel` and one `PredicateEngine` for its own Node authoring surface. Its kernel owns call identity, dispatch, current/prior mutation state, Receipt/Commit Proof verification, Evidence verification, goal revision, action budget, blocker priority, Goal gate and terminal outcome. There is no shared-kernel extraction, no adapter into `ExecutionContext`, no `CallPlan` with legacy-compatible fields and no legacy-vs-Node conformance requirement.
+- **Own model and Host protocol.** The native package defines its own value types (`Capability`, `Invocation`, `Receipt`, `MutationRecord`, `EvidenceRef`, `HostResult`, `ExecutionOutcome`, `RunResult`, status enums) and its own `HostPort` protocol. It imports nothing from `ca_runtime`. Host ownership of authorization, dispatch accounting, Owner proof, Receipt and Reconcile is unchanged in substance.
+- **Own authoring surface.** Top-level `@node` functions, AST-derived `ctx.use()` result capture, canonical Predicate references, inferred unique entry, `ctx.next()` lowered to private return tokens, and a single-Mapping `PredicateEvaluator`. No `@procedure`, no `@check`, no `bind=`, no imported-module entry and no dual syntax.
+- **Artifact boundary.** The native Runtime consumes only its own `SkillSource -> Parsed -> Validated -> Lowered -> Registered` artifacts. It does not consume YAML Skills, YAML artifacts, Compiler `/2` artifacts or earlier `procedure.py` contracts, and it does not provide a migration or compatibility path.
+- **Evidence accounting.** Host-returned `EvidenceRef` descriptors are raw per-call references; `VerifiedEvidence` is produced lazily only when a Predicate Evidence slot is bound. The MAS Create fixture expects 15 raw descriptors and 2 verified records.
+- **Schema boundary.** JSON Schema 2020-12 with a registry-only `$ref` boundary; inline nested schemas are `SchemaLocation(root, pointer)` rather than invented `SchemaRef`s; fixture schemas may only be proven refinements, including the schema-valued `additionalProperties` case.
+- **Interpreter pin.** v0.1 supports exactly CPython 3.11 and verifies module images and Node code images against that version's instruction set. A different interpreter is rejected before lowering.
+- **Phase boundary.** Phase A is independent of ca-agent-next #197, YAML E2E and real Owner/Provider/5GC; Phase B is separately authorized. The existing YAML Runtime and its test suite remain unchanged and are only a non-modification guard for `main`.
 
-Until ADR 0004 is accepted, this subsection is a design target only.
+Until ADR 0004 is accepted and Phase A is authorized, this subsection is a design target only. The current baseline described in Sections 2-5 remains authoritative for the implemented Runtime.
 
 ## 4. Four execution stages
 
@@ -144,14 +144,14 @@ Until ADR 0004 is accepted, this subsection is a design target only.
 |---|---|---|
 | `precondition(check: Check, *, on_fail=None, on_unknown=None, **facts)` | `Verdict` | Evaluate a pure `@check` readiness function. Optional terminal routes preserve the source Precondition's FAIL / UNKNOWN outcomes. |
 | `operation(capability, *, failure_routes=None, **args)` | `CallResult` | Invoke a declared MUTATION Capability through HostPort, recording call outcome, commit state and Receipt. |
-| `observe(capability, *, failure_routes=None, **args)` | `CallResult` | Invoke a declared READ Capability through HostPort. Obtain facts and verified Evidence for checks. |
+| `observe(capability, *, failure_routes=None, **args)` | `CallResult` | Invoke a declared READ Capability through HostPort. Obtain facts and raw `EvidenceRef` descriptors for checks; the Runtime verifies the exact evidence a check consumes. |
 | `postcondition(check: Check, *, observation=None, evidence=None, goal=True, on_fail=None, on_unknown=None)` | `Verdict` | Evaluate a pure `@check` against either the latest Observation or named, Host-verified outputs from one or more calls in this Run. |
 
-A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. The default terminal mapping is `FAIL → FAILED` and `UNKNOWN → UNRESOLVED`; a Skill may preserve a source Node's explicit terminal route with `on_fail` / `on_unknown` on Precondition and Postcondition. For an external call, `failure_routes` may map only `NOT_COMMITTED`, `FAILED`, `OUTCOME_UNKNOWN` and `DENIED` to a non-success `RunStatus`. The Runtime derives `NOT_COMMITTED` from the verified Mutation record, not from an author-supplied status string. Unspecified outcomes use the conservative Runtime defaults. Invalid Check bindings, invalid route declarations, missing or malformed Mutation/Receipt proofs, invalid Host statuses and invalid Host dispatch accounting are protocol failures and cannot be softened by a Skill route. A Postcondition may use the latest successful Observation, or a named evidence map such as `evidence={"applied": (applied_result, "work_item.prepared"), "parsed": (parsed_result, "work_item.state")}`. For an evidence map, Runtime resolves each exact CallResult from the current Run and asks Host to verify the requested guarantee; the Check receives the corresponding output values by keyword. Missing, stale, foreign or unverified facts yield `UNKNOWN` before Check evaluation. A successful Observation still advances the observation epoch and invalidates earlier goal passes. A later Operation also invalidates earlier goal passes; a final evidence-map Postcondition can re-establish the declared goal checks against verified outputs from earlier calls in the same Run. A raised Check exception is recorded as `UNKNOWN` (`CHECK_EXCEPTION`); a non-`Verdict` return is an invalid Check result (`INVALID_CHECK_RESULT`), not `UNKNOWN`.
+A Check is a callable marked with `@check`; it returns `Verdict.PASS`, `Verdict.FAIL` or `Verdict.UNKNOWN` (not `bool`). Host validates any Evidence required by the Owner's fact contract for source, scope and freshness. The default terminal mapping is `FAIL 鈫?FAILED` and `UNKNOWN 鈫?UNRESOLVED`; a Skill may preserve a source Node's explicit terminal route with `on_fail` / `on_unknown` on Precondition and Postcondition. For an external call, `failure_routes` may map only `NOT_COMMITTED`, `FAILED`, `OUTCOME_UNKNOWN` and `DENIED` to a non-success `RunStatus`. The Runtime derives `NOT_COMMITTED` from the verified Mutation record, not from an author-supplied status string. Unspecified outcomes use the conservative Runtime defaults. Invalid Check bindings, invalid route declarations, missing or malformed Mutation/Receipt proofs, invalid Host statuses and invalid Host dispatch accounting are protocol failures and cannot be softened by a Skill route. A Postcondition may use the latest successful Observation, or a named evidence map such as `evidence={"applied": (applied_result, "work_item.prepared"), "parsed": (parsed_result, "work_item.state")}`. For an evidence map, Runtime resolves each exact CallResult from the current Run and asks Host to verify the requested guarantee; the Check receives the corresponding output values by keyword. Missing, stale, foreign or unverified facts yield `UNKNOWN` before Check evaluation. A successful Observation still advances the observation epoch and invalidates earlier goal passes. A later Operation also invalidates earlier goal passes; a final evidence-map Postcondition can re-establish the declared goal checks against verified outputs from earlier calls in the same Run. A raised Check exception is recorded as `UNKNOWN` (`CHECK_EXCEPTION`); a non-`Verdict` return is an invalid Check result (`INVALID_CHECK_RESULT`), not `UNKNOWN`.
 
 Nodes may use only the stages they need. To return `SUCCEEDED`, every declared `goal_check` must have a current `PASS` from the latest goal-verification phase, and no later Operation or successful Observation may occur before termination. An Operation or successful Observation invalidates earlier goal passes. A Procedure may re-evaluate goals after the final Operation using either the latest Observation or named, Host-verified call evidence from the same Run. `ctx.succeed()` and Procedure termination both enforce this gate. A blocked, failed or uncertain required stage precludes success. Operation success, `COMMITTED` or a Node return value alone cannot satisfy the gate.
 
-The Procedure can return `ctx.fail(reason: str)` for known failure, `ctx.unknown(reason: str)` for unresolved facts or effects, or `ctx.stop()` to propagate the recorded blocking stage result. All return `ExecutionOutcome`. Default terminal mappings are `DENIED → SAFE_STOPPED`, known call / Check `FAIL → FAILED`, and Check `UNKNOWN` / uncertain mutation `OUTCOME_UNKNOWN → UNRESOLVED`. A source Node may override a call result with `failure_routes` or a Check result with `on_fail` / `on_unknown`; every override must remain non-success and is recorded as the Node's terminal RunStatus. These routes never rewrite the underlying `MutationRecord`: an `OUTCOME_UNKNOWN` mutation remains unknown, cannot satisfy a Goal, and is not safe to retry. In particular, a source route of `OUTCOME_UNKNOWN → SAFE_STOPPED` means only that the Procedure stops with that declared terminal status; it does not prove that the external effect was absent or resolved. Host reconciliation and the original Receipt remain authoritative. Invalid bindings, invalid route declarations, missing or malformed Mutation/Receipt proofs, invalid Host statuses and invalid Host dispatch accounting cannot be softened by a Skill route. To return `SUCCEEDED`, every declared `goal_check` must have a current `PASS` from the latest goal-verification phase, with no later Operation or successful Observation. An incomplete goal yields `INCOMPLETE_GOAL_CHECKS`; a previously passing goal invalidated by a later stage yields `STALE_GOAL_CHECK`. Calling `ctx.stop()` without a recorded blocker is an invalid termination.
+The Procedure can return `ctx.fail(reason: str)` for known failure, `ctx.unknown(reason: str)` for unresolved facts or effects, or `ctx.stop()` to propagate the recorded blocking stage result. All return `ExecutionOutcome`. Default terminal mappings are `DENIED 鈫?SAFE_STOPPED`, known call / Check `FAIL 鈫?FAILED`, and Check `UNKNOWN` / uncertain mutation `OUTCOME_UNKNOWN 鈫?UNRESOLVED`. A source Node may override a call result with `failure_routes` or a Check result with `on_fail` / `on_unknown`; every override must remain non-success and is recorded as the Node's terminal RunStatus. These routes never rewrite the underlying `MutationRecord`: an `OUTCOME_UNKNOWN` mutation remains unknown, cannot satisfy a Goal, and is not safe to retry. In particular, a source route of `OUTCOME_UNKNOWN 鈫?SAFE_STOPPED` means only that the Procedure stops with that declared terminal status; it does not prove that the external effect was absent or resolved. Host reconciliation and the original Receipt remain authoritative. Invalid bindings, invalid route declarations, missing or malformed Mutation/Receipt proofs, invalid Host statuses and invalid Host dispatch accounting cannot be softened by a Skill route. To return `SUCCEEDED`, every declared `goal_check` must have a current `PASS` from the latest goal-verification phase, with no later Operation or successful Observation. An incomplete goal yields `INCOMPLETE_GOAL_CHECKS`; a previously passing goal invalidated by a later stage yields `STALE_GOAL_CHECK`. Calling `ctx.stop()` without a recorded blocker is an invalid termination.
 
 ## 5. Outcome, Evidence, Receipt, Reconcile and action budget
 
@@ -220,7 +220,7 @@ Do not proactively implement:
 - generalized retry/compensation orchestration;
 - abstractions without a current Demo use case;
 - Skill Studio;
-- a custom Compiler, AST frontend, or static Graph IR in the current baseline. The proposed ADR 0004 v0.1 design would add a validated source AST pipeline to a future independent implementation slice if accepted; it is not part of the current prototype and does not change this baseline;
+- a custom Compiler, AST frontend, or static Graph IR in the current baseline. The proposed ADR 0004 v0.1 design would add a validated source AST pipeline to a separate, independent Runtime if accepted; it is not part of the current prototype and does not change this baseline;
 - a LangGraph dependency;
 - YAML Procedure support or CA-SL YAML migration/compatibility.
 
@@ -235,6 +235,7 @@ Trusted Skill entry modules and their imports must be side-effect-free at load t
 - Existing CA-SL 1.6.0 YAML semantics are unchanged.
 - The Python prototype uses dynamic, observed control flow. It is not equivalent to the CA-SL 1.6.0 static DAG, its explicit routes or its static validation guarantees. Selection also differs in Host schema registration and the handling of zero or multiple matches.
 - No YAML compatibility layer is in scope.
+- The proposed Python-native Runtime v0.1 is a separate Runtime in a separate package; it does not consume YAML or `procedure.py` artifacts and does not extend or adapt this YAML baseline.
 - `ca-runtime-next` is an independent prototype repository for now.
-- The v0.1 Node-mode design in PR #16 / ADR 0004 is a documentation candidate only. It does not change this baseline, the current `run_procedure` API, or any YAML E2E obligation until it is independently accepted and separately implemented. Its Phase A is independent of ca-agent-next #197; Phase B (ca-agent-next integration, YAML E2E, real Owner/Provider/5GC) remains separately gated and is not authorized by this document.
+- The Python-native Runtime v0.1 in PR #16 / ADR 0004 is a documentation candidate only. It does not change this baseline, the current `run_procedure` API, or any YAML E2E obligation until it is independently accepted and separately implemented. It is a new, independent Runtime with its own kernel, its own model and its own Host protocol; no legacy adapter or compatibility layer is part of it. Its Phase A is independent of ca-agent-next #197; Phase B (ca-agent-next integration, YAML E2E, real Owner/Provider/5GC) remains separately gated and is not authorized by this document.
 - After the design and a runnable vertical slice are validated, its stable decisions can be incorporated into `ca-agent-next`, the central CA design/governance/integration repository. This future integration is not part of the current prototype baseline.
