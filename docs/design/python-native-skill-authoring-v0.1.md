@@ -105,7 +105,7 @@ def decode_n1(ctx):
     if decoded.protocol != "NAS_5GSM":
         ctx.next(failed)
     if decoded.status != "SUCCESS":
-        ctx.next(failed)
+        ctx.next(unresolved)
     if decoded.messageType != "PDU_SESSION_ESTABLISHMENT_REQUEST":
         ctx.next(failed)
     if decoded.lifecycle != "CREATE":
