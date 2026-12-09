@@ -262,9 +262,17 @@ C resolves to the exact canonical Capability references bound in the Skill contr
 The Node-mode contract types are fixed for v0.1:
 
 ~~~python
+@dataclass(frozen=True)
+class PredicateRef:
+    predicate_id: str
+
+
 class PredicatePhase(StrEnum):
     PRECONDITION = "PRECONDITION"
     POSTCONDITION = "POSTCONDITION"
+
+
+PredicateEvaluator = Callable[[Mapping[str, object]], Verdict]
 
 
 @dataclass(frozen=True)
