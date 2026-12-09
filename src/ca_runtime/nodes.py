@@ -56,18 +56,6 @@ class NodeRef:
         self.module_name = function.__module__
 
     @property
-    def __name__(self):
-        return self.function.__name__
-
-    @property
-    def __qualname__(self):
-        return self.function.__qualname__
-
-    @property
-    def __doc__(self):
-        return self.function.__doc__
-
-    @property
     def _ca_kind(self):
         return "node"
 
