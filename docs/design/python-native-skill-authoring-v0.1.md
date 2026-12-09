@@ -540,7 +540,7 @@ The Fake Host must exercise the actual Node Runtime, not bypass it by calling MA
 - Node names and order equal the 16-row sequence above;
 - Capability IDs and order equal the 15-call sequence above;
 - 13 mutation records are COMMITTED and each has the exact matching invocation, call, Owner and Capability Receipt;
-- all 13 Owner commit proofs and all 15 Evidence references are verified;
+- the Fake Host validates one synthetic Owner proof for each of the 13 mutation calls before returning COMMITTED; all 13 Receipt bindings match the exact Invocation, call, Owner and Capability; all 15 Evidence references are verified;
 - every downstream Owner argument derived from an earlier Node result equals the expected value;
 - N1 Decode qualification and PSI correlation are consumed before the first Owner mutation;
 - final Context READ confirms `masId == SC`, `status == AVAILABLE` and `context.lifecycle == ESTABLISHED`;
