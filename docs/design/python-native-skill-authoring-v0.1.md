@@ -255,25 +255,46 @@ The Runtime metadata names `call_status` and `commit_state` are reserved and can
 
 C resolves to the exact canonical Capability references bound in the Skill contract. P resolves to immutable Predicate references in the canonical Predicate registry. Unknown, duplicate, stale or noncanonical references fail before dispatch/evaluation.
 
-### 3.3 Predicate contract and evidence binding
+### 3.3 Predicate contract, registry and evidence binding
 
-`PredicateRef` is a typed immutable identifier, not an executable function supplied by arbitrary Procedure source. The bound Predicate registry resolves each reference to a `PredicateContract` containing:
+§PredicateRef§ is a typed immutable identifier, not an executable function supplied by arbitrary Procedure source. P resolves names to these references.
 
-- the canonical Predicate ID and phase (`PRECONDITION` or `POSTCONDITION`);
-- the input Schema for named bindings;
-- the required Evidence slots, including the producing Capability and guarantee identity;
-- whether the Predicate is a declared Goal Predicate;
-- the trusted pure evaluator that returns exactly one `Verdict`.
+The Node-mode contract types are fixed for v0.1:
 
-The registry is bound by the Host when the Skill is selected. The Procedure does not define a second Predicate Schema, duplicate guarantee identifiers, or embed an ad-hoc evaluator. An unresolved or ambiguous Predicate reference fails closed.
+| Type | Required members | Rule |
+|---|---|---|
+| §PredicateEvidenceSlot§ | §name§, canonical §capability§, §guarantee§ | Names one required Evidence input and its exact producing Capability/guarantee |
+| §PredicateContract§ | §ref§, §phase§, §bindings_schema§, §evidence_slots§, §evaluator§ | Immutable definition of one canonical Predicate |
+| §PredicateRegistry§ | §resolve(ref: PredicateRef) -> PredicateContract§ | Immutable registry; rejects unknown or duplicate references |
+| §NodeSkillContract§ | §event_type§, §request_schema§, §capabilities§, §predicate_registry§, §goal_predicates§, §max_actions§ | Contract bound to the new Node-mode API |
+| §PredicateEvaluator§ | §(validated_bindings: Mapping[str, object]) -> Verdict§ | Trusted pure evaluator supplied by the bound contract package, not by Procedure source |
 
-`ctx.precondition()` accepts only a Predicate declared for the precondition phase. It validates the supplied request bindings and evaluates the canonical predicate. It does not manufacture Evidence.
+§PredicateContract.phase§ is exactly §PRECONDITION§ or §POSTCONDITION§. A PRECONDITION has no Evidence slots and validates its named bindings against its canonical bindings Schema. A POSTCONDITION declares every required Evidence slot and validates the supplied names/types against its canonical bindings Schema.
 
-`ctx.postcondition()` accepts only a postcondition Predicate. Its named values must resolve to the exact `UseResult` objects required by that Predicate contract. Runtime derives the Evidence binding from those results, verifies provenance/freshness through HostPort, checks the required guarantee identities, and only then invokes the evaluator. Skill authors do not pass a handwritten `evidence={...}` map.
+For §ctx.precondition(predicate, **bindings)§, the reference must resolve to a PRECONDITION contract. Runtime validates the named input bindings and invokes the trusted pure evaluator. It does not manufacture Evidence.
 
-The Node-mode Skill contract declares `goal_predicates: tuple[PredicateRef, ...]`. `ctx.succeed()` is accepted only when every declared Goal Predicate has a current PASS in the latest valid Observation epoch and all existing Runtime success gates pass. An Operation or a later Observation invalidates stale Goal PASS exactly as the current Runtime contract requires.
+For §ctx.postcondition(predicate, **bindings)§, the reference must resolve to a POSTCONDITION contract. Every required Evidence slot must be supplied exactly once by a named §UseResult§ binding; extra or missing bindings are rejected. Each UseResult must be from the exact canonical Capability named by that slot, have §call_status is CallStatus.OK§, carry the required guarantee, and pass HostPort Evidence provenance/freshness verification. Runtime derives the Evidence binding and validated value map from those results before invoking the evaluator. Skill authors do not pass a handwritten §evidence={...}§ map or guarantee identifier.
 
-The new Node-mode Predicate registry replaces `@check` as the v0.1 author-facing mechanism. It does not silently reinterpret the existing `run_procedure` prototype's `goal_checks`; migration of that separate prototype is outside this design PR.
+§NodeSkillContract.goal_predicates§ is a tuple of unique §PredicateRef§ values. Every listed reference must resolve to a POSTCONDITION contract. §ctx.succeed()§ is accepted only when every declared Goal Predicate has a current PASS in the latest valid Observation epoch and all existing Runtime success gates pass. An Operation or a later Observation invalidates stale Goal PASS exactly as the current Runtime contract requires.
+
+The new Node-mode API uses §NodeSkillContract§, not the existing prototype's §SkillContract.goal_checks§. The existing §run_procedure§ prototype and its contract are not migrated or removed by this design-only PR; there is no adapter between the two contract types and no §@check§ authoring surface in Node-mode v0.1. This keeps the competing prototype's implementation isolated without leaving the new API ambiguous.
+
+### 3.4 Runtime binding entrypoint
+
+The Node-mode binding entrypoint is:
+
+~~~python
+run_nodes(
+    skill_module,
+    *,
+    host: HostPort,
+    invocation: Invocation,
+    contract: NodeSkillContract,
+    installed_capabilities: tuple[Capability, ...],
+) -> RunResult
+~~~
+
+§contract.capabilities§ and §installed_capabilities§ must contain the exact same canonical Capability object references for every Skill-facing Capability. The Host-selected PredicateRegistry is immutable for the Run and resolves every P reference. The module is validated before the first Node is invoked.
 
 ## 4. Node discovery and control-flow semantics
 
