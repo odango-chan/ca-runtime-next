@@ -69,7 +69,7 @@ The existing `run_procedure` prototype is not migrated or removed by this design
 
 ### 3.1 Minimal example
 
-The example shows the public shape. C and P are namespaces of canonical references supplied by the bound Skill contract; they are not locally redefined Schemas.
+The example shows the public shape. C and P are namespaces of canonical references supplied by the bound Skill contract; they are not locally redefined Schemas. Predicate names in this abbreviated example are illustrative; the acceptance fixture uses its own pinned test Predicate registry.
 
 ~~~python
 from ca_runtime import CallStatus, Verdict, node
@@ -166,8 +166,13 @@ def register_uecm(ctx):
         psi=ctx.input.pduSessionId,
         sessionKeys=create_context.context.session_keys,
     )
-    if registration.call_status is not CallStatus.OK:
+    if registration.call_status is CallStatus.OUTCOME_UNKNOWN:
         ctx.next(unresolved)
+    elif registration.call_status is CallStatus.DENIED:
+        ctx.next(safe_stopped)
+    elif registration.call_status is not CallStatus.OK:
+        ctx.next(failed)
+
     ctx.next(confirm_context)
 
 
@@ -433,7 +438,7 @@ The validator uses a closed allowlist. Any AST node not listed below is rejected
 | Functions | Top-level `@node`; exactly one `ctx` positional parameter | Other decorators, stacked decorators, defaults, `*args`, `**kwargs`, nested functions, lambdas |
 | Assignment | One simple name target; direct `ctx.use`, `ctx.precondition`, `ctx.postcondition` result assignment; one assignment per name | Chained assignment, reassignment, augmented assignment, destructuring, aliasing, `del`, `global`, `nonlocal`, walrus |
 | Statements | Assignment, expression statement for an approved `ctx` intrinsic, `if / elif / else` | `return`, `raise`, `assert`, `pass`, `break`, `continue`, `try`, `except`, `finally`, `with`, loops, `match`, async, `yield` |
-| Expressions | Constants; local names; approved public attributes; literal-key mapping subscripts; tuple/list/dict literals; arithmetic; comparisons; boolean operators; unary `not`, `+`, `-` | Comprehensions, generators, lambda, f-strings with arbitrary formatting calls, dynamic attribute access, slices, reflection, arbitrary object construction |
+| Expressions | Constants; local names; approved public attributes; literal-key mapping subscripts; tuple/list/dict literals; arithmetic; comparisons; boolean operators; unary `not`, `+`, `-` | Comprehensions, generators, lambda, all f-strings, dynamic attribute access, slices, reflection, arbitrary object construction |
 | Calls | Direct `ctx.use`, `ctx.precondition`, `ctx.postcondition`, `ctx.next`, `ctx.succeed`, `ctx.fail`, `ctx.unknown`, `ctx.stop` | Arbitrary function/method calls, callbacks, decorators at runtime, `getattr`, `setattr`, `vars`, `locals`, `globals`, `eval`, `exec`, `compile`, `open`, subprocess, network and filesystem APIs |
 | Control targets | Direct Node symbol declared in the same module | String targets, computed targets, aliases, imported Nodes, runtime registration |
 | Data references | Local names and `node_name.binding.schema_field` validated against Schema | Missing binding, non-dominating binding, unknown field, writes to Node outputs |
@@ -471,6 +476,8 @@ The baseline inputs are pinned as follows:
 | MAS Context result Schema | Same Provider commit; `contracts/provider-bindings/v3/schemas/mas-context-result.schema.yaml`, Git blob `2f31385c263c97a107d10ad3375c090a5cccfa64` | Exact Context READ output |
 
 The Owner release package digest is the immutable artifact identity. Provider v3 is pinned to a source commit and Git blob identities because the catalog is still a candidate/private source snapshot; the acceptance report must continue to call it a pinned source snapshot, not a released package. The closed/superseded ca-schemas PR #2 is not an input and must not be cited as a published Schema release.
+
+The Fake Host fixture also needs a small test-only Predicate registry for request admission and final SM-context confirmation. Those Predicate IDs/evaluators are not claimed to be published Owner or Provider artifacts. The registry must be checked into the ca-runtime-next fixture and its exact commit/blob identity recorded in the fixture lock before acceptance is claimed. It may bind to the pinned Capability output Schemas but must not redefine them.
 
 At test setup, the fixture resolves Capability IDs, Callable IDs, Schema refs and Evidence guarantees from these exact pinned sources. It must fail if a pin changes or a required artifact cannot be resolved. Do not silently refresh to `main`, infer fields from a friendly name, or copy an unverified Schema into a second source of truth.
 
