@@ -1,7 +1,7 @@
 # ADR 0004: Python-native Runtime v0.1 (independent Runtime)
 
-- **Status:** Proposed in PR #16; not accepted until independent design review. Third revision, still OPEN / Draft.
-- **Date:** 2026-12-09 (third revision; original proposal 2026-12-09)
+- **Status:** Proposed in PR #16; not accepted until independent design review. Third revision with post-review corrections, still OPEN / Draft.
+- **Date:** 2026-12-09 (third revision; corrected after the two independent reviews of head `2793c18c`; original proposal 2026-12-09)
 - **Scope:** A new, independent Python-native Runtime for ca-runtime-next 0.x
 - **Supersedes if accepted:** Nothing in the existing YAML Runtime. An accepted ADR 0004 authorizes a new package and execution path; it does not amend ADR 0001's YAML Runtime or remove any of its guarantees.
 - **Does not change:** `main`, ADR 0001, ADR 0002, ADR 0003, PR #15, ca-skills #105, ca-agent-next, CA-SL 1.6.0, the Compiler `/2` contract, Owner MAS 1.6.0 or the current YAML E2E
@@ -17,6 +17,8 @@ PR #16 proposes a new Python-native Runtime v0.1. Two earlier design revisions t
 This third revision applies that decision. All legacy adapter, shared-kernel extraction and compatibility requirements are withdrawn from the design. The new Runtime has its own package (`ca_runtime_native`), its own model types, its own `HostPort` protocol, its own `ExecutionKernel` and its own `PredicateEngine`; the existing YAML Runtime is untouched.
 
 The revision also closes the four P1 findings and the P2 clarifications of the two independent reviews at PR #16 head `ae34ab3`: dropped capture/Predicate-site metadata, contradictory opcode-verifier scope, incompatible Predicate evaluator calling conventions, missing call-output storage, schema-valued `additionalProperties` refinement, architecture Evidence wording, NAS PDU Session Type mapping, module docstring handling and invalid Predicate-result semantics.
+
+Two independent reviews of the third-revision head `2793c18c` then found (a) the Node-image verifier rejecting the mandated transfer/terminal lowering, (b) an output/`succeed` token protocol contradiction, (c) an evidence-slot validation ambiguity, (d) an unsatisfiable `sys.modules` assertion, and several clarification items. The current head fixes all of them and updates Issue #13 accordingly.
 
 This ADR remains documentation-only: no Runtime implementation, no Fake Host acceptance pass, no merge, no Ready transition, no APPROVE and no design freeze.
 
@@ -43,7 +45,7 @@ For Python-native Runtime v0.1:
 17. **Module docstring.** Validation accepts an optional module docstring; lowering strips it; the compiled module image contains only Node FunctionDefs; `tree_digest` covers the docstring and `lowered_tree_digest` covers the stripped tree; a retained docstring is `MODULE_IMAGE_INVALID`.
 18. **PR #15.** PR #15 is a separate prototype. It is not the v0.1 normative contract, not a merge target and not a v0.1 dependency; its later disposition is outside this design and MUST NOT block Phase A.
 
-The complete authoring signatures, lifecycle, AST grammar, Schema rules, per-call state table, kernel transition/ownership tables, fixture pins and test acceptance criteria are specified in `docs/design/python-native-skill-authoring-v0.1.md`. The reorganized Finding Closure Matrix is in its Section 17.1.
+The complete authoring signatures, lifecycle, AST grammar, Schema rules, per-call state table, kernel transition/ownership tables, fixture pins and test acceptance criteria are specified in `docs/design/python-native-skill-authoring-v0.1.md`. The reorganized Finding Closure Matrix is in its Section 17.1. The native model types and `HostPort` protocol are defined in design Section 9.1.1; the compiled fixture image is itself an acceptance corpus for both image verifiers.
 
 ## Relationship to earlier decisions
 

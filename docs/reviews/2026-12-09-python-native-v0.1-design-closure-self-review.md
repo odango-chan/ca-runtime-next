@@ -4,7 +4,7 @@
 - **Repository:** odango-chan/ca-runtime-next
 - **Subject:** PR #16 third design revision (`docs/design/python-native-skill-authoring-v0.1.md`, `docs/adr/0004-python-native-skill-authoring-v0.1.md`, `docs/architecture.md`, this record)
 - **Revision base reviewed and superseded:** `ae34ab32db42650977f77fa2b0b60bada29b26aa`
-- **Reviews being answered:** implementation-feasibility review `6257809651` and cross-artifact integration review `6257833237`
+- **Reviews being answered:** implementation-feasibility review `6257809651`, cross-artifact integration review `6257833237`, and the two independent reviews of the third-revision head `2793c18c` (`6258835189`, `6258835535`), whose P1/P2 findings are fixed at the current head
 - **Architecture correction applied:** Python-native Runtime v0.1 is an independent new Runtime; backward compatibility with the YAML Runtime is not a v0.1 requirement.
 - **Target base:** `main @ c006e773e8105eb608685bee65b8e94b13cc0992`
 - **Date:** 2026-12-09
@@ -117,6 +117,18 @@ The claim remains withdrawn from the acceptance narrative. The durable reproduct
 7. **Phase B remains unauthorized.** No real E2E, YAML, Owner/Provider or 5GC evidence is implied.
 8. **PR #15 disposition.** Out of scope for this design and not a Phase A gate; the maintainer may handle it separately.
 
-## 8. Author verdict
+## 8. Round-3 review corrections applied before re-review
+
+After the two independent reviews of head `2793c18c`, the following corrections were made and are covered by the current document:
+
+- transfer/terminal lowering targets private `ctx` methods (`_next`/`_terminal`), the Node verifier owns zero nested `CodeType`s and allows `UNARY_POSITIVE`, and the exact call pattern is normative;
+- `ctx.succeed()` always returns a success terminal token, and `finish` maps it through blocker priority and the Goal gate, so a gate failure is `INCOMPLETE_GOAL_CHECKS`/`STALE_GOAL_CHECK`, never `NODE_RETURNED_WITHOUT_TRANSFER`;
+- the `sys.modules` test no longer claims the Runtime-under-test package is absent;
+- `RegisteredSkill` retains `module_code`, `node_codes`, `lowered_tree_digest` and `slot_table`, so the image/namespace digests are re-derivable;
+- the two-stage Predicate Evidence validation is explicit (whole `output_snapshot` against `value_schema`; `binding_type` typing-only and never constraining evaluator input), and the Goal-context projection no longer makes the RELEASED/UNKNOWN scenarios invalid bindings;
+- `UseResult` field parity/audit-only fields are stated; `RUN_BLOCKED` is in the predicate mapping and the author-facing return is always a `Verdict`;
+- native-model references (`invocation.request["pduSessionId"]`), the N1 slot alias in the fixture lock, the P2-05 `requires-python` wording, the `.pyi` create-context typing, the Issue #13 attribution and the review-round attribution are corrected.
+
+## 9. Author verdict
 
 By this author self-assessment, the third revision is **implementable as an independent Runtime without inventing the key control, binding, output, kernel, verifier or phase-gate semantics**, provided the implementer also has the pinned Owner/Provider artifacts and follows the test plan. It is not a claim that the design is accepted, that ADR 0004 is approved, that the implementation or Fake Host passes, or that PR #16 is ready to merge or leave Draft. The next required step is an independent implementation-feasibility review, then an independent cross-artifact integration review, on the exact revised head, followed by the maintainer's decision.
