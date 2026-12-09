@@ -123,10 +123,12 @@ Review-round → findings → closure mapping for this PR:
 
 | Round | Head reviewed | Review ids | Findings closed at this head |
 |---|---|---|---|
-| 1 | `ae34ab3` | `6256809027`, `6256831183` | six P1 and nine P2 design findings, closed by the second revision |
-| 2 | `2793c18c` | `6258835189`, `6258835535` | dropped capture/site metadata, verifier scope, evaluator contract, output storage, schema-valued `additionalProperties`, Evidence wording, NAS mapping, docstring rule, invalid-result semantics |
-| 3 | `bf58a2f` | `6259264803`, `6259265222` | success-terminal protocol, `sys.modules` assertion, digest retention, field parity, `RUN_BLOCKED`, `.pyi` typing, N1 alias, review attribution |
-| 4 | `d0fa86a` | closing delta review | pipeline-scoped `sys.modules` assertion, digest encoding, `RUN_BLOCKED` carve-out/test, attribution, §10.1 wording |
+| 1 | `4ed4e459` | `6256809027`, `6256831183` | six P1 and nine P2 design findings, closed by the second revision (`ae34ab3`) |
+| 2 | `ae34ab32` | `6257809651`, `6257833237` | P1-07..P1-10 and P2 clarifications, closed by the third revision (`2793c18c`) |
+| 3 | `2793c18c` | `6258835189`, `6258835535` | dropped capture/site metadata, verifier scope, evaluator contract, output storage, schema-valued `additionalProperties`, Evidence wording, NAS mapping, docstring rule, invalid-result semantics |
+| 4 | `bf58a2f` | `6259264803`, `6259265222` | success-terminal protocol, `sys.modules` assertion, digest retention, field parity, `RUN_BLOCKED`, `.pyi` typing, N1 alias, review attribution |
+| 5 | `d0fa86a` | closing delta review `6259644489` | pipeline-scoped `sys.modules` assertion, digest encoding, `RUN_BLOCKED` carve-out/test, attribution, §10.1 wording |
+| 6 | `e7b0899` | final delta re-review `6259818347` | **READY**; two non-blocking P2 wording corrections applied at the current head |
 
 After the independent review rounds on heads `2793c18c` and `bf58a2f`, the following corrections were made and are covered by the current document:
 
