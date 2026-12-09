@@ -574,16 +574,17 @@ Required negative and boundary scenarios:
 2. Result capture executes one Capability call exactly once and exposes the same immutable result to later Nodes.
 3. Reject a missing, extra or wrongly typed Capability argument before Host dispatch.
 4. Reject a field absent from the pinned output Schema.
-5. Reject a binding created only on one branch even when the producer Node dominates the consumer Node.
-6. Reject output-field access unless the path proves `call_status is CallStatus.OK`.
-7. Treat READ business `UNAVAILABLE` as a successful call and let the Predicate decide its business meaning.
-8. Reconcile COMMITTED: accept the exact original operation and Receipt; do not issue a second mutation.
-9. Reconcile NOT_COMMITTED: preserve the Receipt and stop/fail safely; do not automatically retry.
-10. Reconcile still UNKNOWN: return UNRESOLVED and prove that no subsequent mutation is dispatched.
-11. Missing, mismatched or unavailable proof remains UNKNOWN, not a guessed failure or commit.
-12. DENIED is pre-dispatch and safe-stopped.
-13. Replay creates zero additional mutations.
-14. Reject multiple entries, unreachable Nodes, missing targets, cycles, fall-through, duplicate bindings, invalid Predicate refs and invalid Schema references.
+5. Reject direct access to nested fields of a generic Provider object unless a canonical Predicate bindings Schema explicitly refines them; the final SC-context lifecycle is checked by the bound Goal Predicate.
+6. Reject a binding created only on one branch even when the producer Node dominates the consumer Node.
+7. Reject output-field access unless the path proves `call_status is CallStatus.OK`.
+8. Treat READ business `UNAVAILABLE` as a successful call and let the Predicate decide its business meaning.
+9. Reconcile COMMITTED: accept the exact original operation and Receipt; do not issue a second mutation.
+10. Reconcile NOT_COMMITTED: preserve the Receipt and stop/fail safely; do not automatically retry.
+11. Reconcile still UNKNOWN: return UNRESOLVED and prove that no subsequent mutation is dispatched.
+12. Missing, mismatched or unavailable proof remains UNKNOWN, not a guessed failure or commit.
+13. DENIED is pre-dispatch and safe-stopped.
+14. Replay creates zero additional mutations.
+15. Reject multiple entries, unreachable Nodes, missing targets, cycles, fall-through, duplicate bindings, invalid Predicate refs and invalid Schema references.
 
 ## 10. Implementation and review sequence
 
