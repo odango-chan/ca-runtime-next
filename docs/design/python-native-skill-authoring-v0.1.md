@@ -261,6 +261,44 @@ C resolves to the exact canonical Capability references bound in the Skill contr
 
 The Node-mode contract types are fixed for v0.1:
 
+~~~python
+class PredicatePhase(StrEnum):
+    PRECONDITION = "PRECONDITION"
+    POSTCONDITION = "POSTCONDITION"
+
+
+@dataclass(frozen=True)
+class PredicateEvidenceSlot:
+    name: str
+    capability: Capability
+    guarantee: str
+
+
+@dataclass(frozen=True)
+class PredicateContract:
+    ref: PredicateRef
+    phase: PredicatePhase
+    bindings_schema: SchemaRef
+    evidence_slots: tuple[PredicateEvidenceSlot, ...]
+    evaluator: PredicateEvaluator
+
+
+class PredicateRegistry(Protocol):
+    def resolve(self, ref: PredicateRef) -> PredicateContract: ...
+
+
+@dataclass(frozen=True)
+class NodeSkillContract:
+    event_type: str
+    request_schema: SchemaRef | None
+    capabilities: tuple[Capability, ...]
+    predicate_registry: PredicateRegistry
+    goal_predicates: tuple[PredicateRef, ...]
+    max_actions: int | None
+~~~
+
+SchemaRef is an immutable reference into the canonical Schema registry, not an inline or locally redefined Schema. PredicateEvaluator is a trusted pure callable with the signature shown in the type table below. The registry is immutable for the lifetime of a Run.
+
 | Type | Required members | Rule |
 |---|---|---|
 | `PredicateEvidenceSlot` | `name`, canonical `capability`, `guarantee` | Names one required Evidence input and its exact producing Capability/guarantee |
