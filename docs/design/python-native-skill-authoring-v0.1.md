@@ -79,9 +79,8 @@ from contract import C, P
 @node
 def admit_request(ctx):
     verdict = ctx.precondition(
-        P.PDU_ESTABLISH_REQUEST_ADMITTED,
-        supi=ctx.input.supi,
-        pduSessionId=ctx.input.pduSessionId,
+        P.MAS_CREATE_REQUEST_ADMITTED,
+        request=ctx.input,
     )
     if verdict is Verdict.FAIL:
         ctx.next(failed)
@@ -102,22 +101,17 @@ def decode_n1(ctx):
     elif decoded.call_status is not CallStatus.OK:
         ctx.next(failed)
 
-    if decoded.protocol != "NAS_5GSM":
+    verdict = ctx.postcondition(
+        P.NAS_5GSM_CREATE_REQUEST_QUALIFIED,
+        request=ctx.input,
+        decoded=decoded,
+    )
+    if verdict is Verdict.PASS:
+        ctx.next(validate_subscription)
+    elif verdict is Verdict.FAIL:
         ctx.next(failed)
-    if decoded.status != "SUCCESS":
+    else:
         ctx.next(unresolved)
-    if decoded.messageType != "PDU_SESSION_ESTABLISHMENT_REQUEST":
-        ctx.next(failed)
-    if decoded.lifecycle != "CREATE":
-        ctx.next(failed)
-    if decoded.direction != "UE_TO_NETWORK":
-        ctx.next(failed)
-    if decoded.qualification.qualified is not True:
-        ctx.next(unresolved)
-    if decoded.header.pduSessionIdentity != ctx.input.pduSessionId:
-        ctx.next(failed)
-
-    ctx.next(validate_subscription)
 
 
 @node
@@ -544,7 +538,19 @@ The baseline inputs are pinned as follows:
 
 The Owner release package digest is the immutable artifact identity. Provider v3 is pinned to a source commit and Git blob identities because the catalog is still a candidate/private source snapshot; the acceptance report must continue to call it a pinned source snapshot, not a released package. The closed/superseded ca-schemas PR #2 is not an input and must not be cited as a published Schema release.
 
-The Fake Host fixture also needs a small test-only Predicate registry for request admission and final SM-context confirmation. Those Predicate IDs/evaluators are not claimed to be published Owner or Provider artifacts. The final SM-context Predicate must bind the generic Provider `context` object to a specific SC-context projection Schema before it checks `lifecycle == ESTABLISHED`; this is a Predicate input contract, not a rewrite of the Provider output Schema. The registry and any fixture-local projection Schema must be checked into the ca-runtime-next fixture and their exact commit/blob identities recorded in the fixture lock before acceptance is claimed. They may refine pinned Capability output objects but must not redefine the published Capability Schemas.
+The MAS Create Fake Host uses a deliberately small, test-only binding and Predicate registry. These are acceptance-fixture contracts, not claims that Provider v3 publishes CA Capability IDs or Evidence guarantees.
+
+| Fixture contract | Exact identity and behavior |
+|---|---|
+| Provider NAS Decode Capability binding | `protocol.nas.5gsm.decode` → `ca-client-tools.codec.nas.5gsm.decode`, effect READ; fixture Host guarantee `nas.5gsm.decode-qualified` |
+| Provider MAS Context READ binding | `openamsm.smf.mas.context.read` → `ca-client-tools.openamsm.smf.mas.context.read`, effect READ; fixture Host guarantee `mas.context-read` |
+| `P.MAS_CREATE_REQUEST_ADMITTED` | Predicate ID `test.mas.pdu-session.create.request-admitted`; PRECONDITION; no Evidence slots; validates the fixture request Schema (SUPI, PSI, DNN, S-NSSAI and PDU Session Type) |
+| `P.NAS_5GSM_CREATE_REQUEST_QUALIFIED` | Predicate ID `test.mas.nas-5gsm.create-request-qualified`; POSTCONDITION; Evidence slot `decoded` from the NAS Decode Capability with guarantee `nas.5gsm.decode-qualified`; bindings Schema references the pinned CreateRequest and NAS Decode output Schemas |
+| `P.MAS_SM_CONTEXT_ESTABLISHED` | Predicate ID `test.mas.sm-context.established`; POSTCONDITION and the sole Goal Predicate; Evidence slot `context` from the MAS Context READ Capability with guarantee `mas.context-read`; bindings Schema references the pinned Provider result Schema plus a fixture-only SC-context projection Schema |
+
+The NAS qualification Predicate returns PASS only when every field listed in §9.3 is valid and correlated with the Invocation. It returns FAIL for a known wrong message/lifecycle/direction/PSI or an explicitly INVALID/DUPLICATE_IE result; it returns UNKNOWN for PARTIAL, unsupported or NOT_QUALIFIED results, incomplete qualification, extension risk, outstanding IE work, or unavailable evidence. The final SM-context Predicate returns PASS only for SC / AVAILABLE / ESTABLISHED, FAIL for a verified explicit non-established business state, and UNKNOWN when the projection or its Evidence is incomplete.
+
+The Provider result Schema intentionally types `context` as a generic object. The fixture-only SC-context projection Schema refines that object for the Goal Predicate; it does not rewrite or replace the Provider output Schema. The request Schema, Provider Capability bindings, Predicate registry and SC-context projection Schema must be checked into the ca-runtime-next fixture and their exact commit/blob identities recorded in the fixture lock before acceptance is claimed. They may refine pinned Capability output objects but must not redefine published Capability Schemas.
 
 At test setup, the fixture resolves Capability IDs, Callable IDs, Schema refs and Evidence guarantees from these exact pinned sources. It must fail if a pin changes or a required artifact cannot be resolved. Do not silently refresh to `main`, infer fields from a friendly name, or copy an unverified Schema into a second source of truth.
 
@@ -594,7 +600,7 @@ For the Create request fixture, the Node must consume and validate the following
 - `qualification.ieToDo` is empty;
 - `projection.pduSessionType` matches the canonical encoding of the requested PDU Session Type (the pinned fixture uses IPv4 and its corresponding 5GSM value).
 
-These fields must affect the admission/branch decision before the first Owner mutation. Capturing the Decode result or recording its Evidence without consuming these values is not acceptance.
+These fields are consumed by `P.NAS_5GSM_CREATE_REQUEST_QUALIFIED` before the first Owner mutation. The Node must call this Predicate with both `request=ctx.input` and `decoded=decoded`, then route PASS / FAIL / UNKNOWN distinctly. Capturing the Decode result or recording its Evidence without evaluating these values is not acceptance.
 
 DNN and S-NSSAI remain sourced from the validated SBI/Invocation input because the UE's PDU Session Establishment Request does not supply those values. Do not fabricate them from NAS Decode output.
 
@@ -623,14 +629,15 @@ Required negative and boundary scenarios:
 5. Reject direct access to nested fields of a generic Provider object unless a canonical Predicate bindings Schema explicitly refines them; the final SC-context lifecycle is checked by the bound Goal Predicate.
 6. Reject a binding created only on one branch even when the producer Node dominates the consumer Node.
 7. Reject output-field access unless the path proves `call_status is CallStatus.OK`.
-8. Treat READ business `UNAVAILABLE` as a successful call and let the Predicate decide its business meaning.
-9. Reconcile COMMITTED: accept the exact original operation and Receipt; do not issue a second mutation.
-10. Reconcile NOT_COMMITTED: preserve the Receipt and stop/fail safely; do not automatically retry.
-11. Reconcile still UNKNOWN: return UNRESOLVED and prove that no subsequent mutation is dispatched.
-12. Missing, mismatched or unavailable proof remains UNKNOWN, not a guessed failure or commit.
-13. DENIED is pre-dispatch and safe-stopped.
-14. Replay creates zero additional mutations.
-15. Reject multiple entries, unreachable Nodes, missing targets, cycles, fall-through, duplicate bindings, invalid Predicate refs and invalid Schema references.
+8. Assert the N1 qualification Predicate's PASS / FAIL / UNKNOWN mapping against the pinned Decode output cases; all required Decode fields and PSI correlation must affect the verdict before any Owner mutation.
+9. Treat READ business `UNAVAILABLE` as a successful call and let the Predicate decide its business meaning.
+10. Reconcile COMMITTED: accept the exact original operation and Receipt; do not issue a second mutation.
+11. Reconcile NOT_COMMITTED: preserve the Receipt and stop/fail safely; do not automatically retry.
+12. Reconcile still UNKNOWN: return UNRESOLVED and prove that no subsequent mutation is dispatched.
+13. Missing, mismatched or unavailable proof remains UNKNOWN, not a guessed failure or commit.
+14. DENIED is pre-dispatch and safe-stopped.
+15. Replay creates zero additional mutations.
+16. Reject multiple entries, unreachable Nodes, missing targets, cycles, fall-through, duplicate bindings, invalid Predicate refs and invalid Schema references.
 
 ## 10. Implementation and review sequence
 
