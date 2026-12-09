@@ -40,7 +40,8 @@ def start(ctx):
         ctx.next(returns_without_transfer)
 
     decoded = ctx.use(READ, bind="decoded")
-    decoded.call_result.output["ready"] = False
+    if decoded.call_status is CallStatus.OK:
+        decoded.call_result.output["ready"] = False
     if decoded.call_status is CallStatus.OUTCOME_UNKNOWN:
         ctx.next(unresolved)
     if decoded.call_status is CallStatus.DENIED:
