@@ -6,6 +6,7 @@ from ca_runtime import (
     CallStatus,
     Capability,
     CommitState,
+    EvidenceRef,
     HostResult,
     Invocation,
     MutationRecord,
@@ -93,6 +94,7 @@ class FakeHost:
         self.read_reply = read_reply or HostResult(
             CallStatus.OK,
             {"ready": True, "status": "SUCCESS", "lifecycle": "CREATE"},
+            (EvidenceRef("read-evidence", "test.ready"),),
             dispatched=True,
         )
         self.calls = []
@@ -116,7 +118,7 @@ class FakeHost:
         return self.read_reply
 
     def verify_evidence(self, invocation, capability, call_id, evidence):
-        return False
+        return evidence == EvidenceRef("read-evidence", "test.ready")
 
 
 def execute(host, request="read"):
