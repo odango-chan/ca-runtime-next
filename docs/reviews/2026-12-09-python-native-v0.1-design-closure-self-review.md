@@ -32,7 +32,7 @@ Method:
 | Finding | Revision |
 |---|---|
 | P1-07 | Section 4.4 adds dense `captures` and `predicate_sites` tables (`LoweredCapture`, `LoweredPredicateSite`) to `LoweredSkillModule`, `capture_ids`/`predicate_site_ids`/`allowed_attr_names` to `NodeCode`, and `RegisteredCapture`/`RegisteredPredicateSite` to `RegisteredSkill`. Section 4.4 fixes exact id-to-binding resolution and digest participation; Section 9.3/9.5 fix runtime resolution by table index. |
-| P1-08 | Section 4.6 Step 4 defines `ModuleImageVerifier` (module container shape only, never executed) and `NodeCodeVerifier` (each callable, CPython 3.11 opcode/operand/jump allowlist). Section 7.11 pins exactly CPython 3.11 with an `INTERPRETER_MISMATCH` early gate; no 3.12/3.13 matrix. |
+| P1-08 | Section 4.6 Step 4 defines `ModuleImageVerifier` (module container shape only, never executed, owns the nested-`CodeType` count) and `NodeCodeVerifier` (each callable, CPython 3.11 opcode/operand/jump allowlist, zero nested `CodeType`s, calls only to the lowered private `ctx` methods). Transfer/terminal forms lower to `ctx._next`/`ctx._terminal` instead of global token classes, so the verifier accepts the mandated lowering. Section 7.11 pins exactly CPython 3.11 with an `INTERPRETER_MISMATCH` gate before parsing and re-checked per stage; no 3.12/3.13 matrix. |
 | P1-09 | Section 3.4 makes `phase` and `bindings_schema` mandatory and fixes `PredicateEvaluator = Callable[[Mapping[str, object]], Verdict]`. Section 9.3/9.5 have one evaluator invocation. Section 11.1 fixes result/exception semantics. Legacy check adapter, Observation positional mode, Evidence-Map keyword mode and nullable legacy variants are removed. |
 | P1-10 | Section 8.2 adds `CallRecord.output_snapshot` and `output_digest` created once in `dispatch()`; `UseResult.output`, business fields, cross-Node `_read_output` and Predicate Evidence all read it through `kernel.call_record`. Section 9.3 defines the accessor; Section 8.3/6.2 state the single-store rule. Legacy `CallResult` translation removed. |
 | P1-04 rewrite | Section 9 is rewritten as "one native kernel, no adapters": `ca_runtime_native` layout, kernel state/operations/ownership/transitions/conformance, no `CallPlan`, no `failure_routes`, no legacy adapter, no shared-kernel extraction. |
@@ -62,7 +62,7 @@ Method:
 | 1 | How does a validated Node become a callable? | Section 4.6 Steps 1-9: rewrite, docstring strip, compile, extract, two verifiers, `FunctionType`, globals table, freeze. | Low. |
 | 2 | How does lowered code resolve a capture or Predicate site? | Section 4.4: dense tables, exact id indexing, registration resolution by `(capability_id, callable_id)` / `predicate_id`+phase+digest, digest participation. | Low. |
 | 3 | How is a modified AST or tampered image detected? | Deep copies, `tree_digest`, revalidation, `AST_DIGEST_MISMATCH`, `ModuleImageVerifier`/`NodeCodeVerifier`, `exec_image_digest`, `MODULE_IMAGE_INVALID`/`NODE_IMAGE_INVALID`. | Low. |
-| 4 | Which Python version, and how are opcodes handled? | Exactly CPython 3.11; verifier table pinned; other interpreters fail before lowering. | Low. |
+| 4 | Which Python version, and how are opcodes handled? | Exactly CPython 3.11; verifier table pinned; first tag check before parsing and re-checked per stage; transfers lower to `ctx` methods so every `CALL` target is a lowered `ctx` method. | Low. |
 | 5 | How are nested inline Schemas represented? | `SchemaLocation(root, pointer)` + `ResolvedSchema`/`FieldLookup`; no synthetic `SchemaRef`. | Low-medium: JSON Pointer rules explicit; union ambiguity is fail-closed. |
 | 6 | How is a canonical Predicate alias bound and invoked? | `PredicateBinding` + frozen `SkillBindings`; mandatory phase and bindings schema; one Mapping invocation; registry snapshot digest. | Low. |
 | 7 | What exactly does a deduplicated call expose? | Section 8.6 and 8.11: `NOT_DISPATCHED`, `commit_state=None`, only `prior_*`. | Low. |
@@ -97,6 +97,10 @@ The claim remains withdrawn from the acceptance narrative. The durable reproduct
 - Module-docstring rule agrees across Sections 4.6 Step 2, 12.1, 12.2 and 14.2 item 12.
 - NAS PDU Session Type mapping agrees across Sections 13.8, 13.9 row 21 and 14.12 item 13.
 - Phase A/Phase B and independence language agree across Section 2, Section 15, ADR 0004 and `docs/architecture.md`.
+- The authoring import is `ca_runtime_native` everywhere; no accepted source imports `ca_runtime`.
+- The native model types and `HostPort` protocol are defined in design Section 9.1.1 and referenced from the index.
+- All four changed Markdown files are valid UTF-8 without BOM and without replacement characters (checked mechanically).
+- Review-round corrections: the Node verifier accepts the mandated `ctx._next`/`ctx._terminal` lowering with zero nested `CodeType`s and `UNARY_POSITIVE`; the Predicate Evidence path has an explicit two-stage validation with typing-only `binding_type`; `docs/architecture.md` was restored from its clean parent blob and re-edited in UTF-8.
 - No section still requires ca-agent-next #197 for Phase A.
 - No section requires a legacy adapter, shared kernel or compatibility surface.
 - PR #16 remains OPEN / Draft; ADR 0004 remains Proposed; no merge, Ready, release, Tag, APPROVE or design freeze is claimed.
