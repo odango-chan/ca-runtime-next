@@ -1,7 +1,7 @@
 # ADR 0004: Python-native Runtime v0.1 (independent Runtime)
 
 - **Status:** Proposed in PR #16; not accepted until independent design review. Third revision with post-review corrections, still OPEN / Draft.
-- **Date:** 2026-12-09 (third revision; corrected after the two independent reviews of head `2793c18c`; original proposal 2026-12-09)
+- **Date:** 2026-12-09 (third revision; corrected after the independent review rounds on heads `2793c18c` and `bf58a2f`; original proposal 2026-12-09)
 - **Scope:** A new, independent Python-native Runtime for ca-runtime-next 0.x
 - **Supersedes if accepted:** Nothing in the existing YAML Runtime. An accepted ADR 0004 authorizes a new package and execution path; it does not amend ADR 0001's YAML Runtime or remove any of its guarantees.
 - **Does not change:** `main`, ADR 0001, ADR 0002, ADR 0003, PR #15, ca-skills #105, ca-agent-next, CA-SL 1.6.0, the Compiler `/2` contract, Owner MAS 1.6.0 or the current YAML E2E
@@ -18,7 +18,7 @@ This third revision applies that decision. All legacy adapter, shared-kernel ext
 
 The revision also closes the four P1 findings and the P2 clarifications of the two independent reviews at PR #16 head `ae34ab3`: dropped capture/Predicate-site metadata, contradictory opcode-verifier scope, incompatible Predicate evaluator calling conventions, missing call-output storage, schema-valued `additionalProperties` refinement, architecture Evidence wording, NAS PDU Session Type mapping, module docstring handling and invalid Predicate-result semantics.
 
-Two independent reviews of the third-revision head `2793c18c` then found (a) the Node-image verifier rejecting the mandated transfer/terminal lowering, (b) an output/`succeed` token protocol contradiction, (c) an evidence-slot validation ambiguity, (d) an unsatisfiable `sys.modules` assertion, and several clarification items. The current head fixes all of them and updates Issue #13 accordingly.
+The two independent reviews of head `2793c18c` found (a) the Node-image verifier rejecting the mandated transfer/terminal lowering, (b) an evidence-slot validation ambiguity and clarification items. A second independent review round on head `bf58a2f` then found (c) a success-terminal/`finish` protocol contradiction, (d) an unsatisfiable absolute `sys.modules` assertion, and further clarifications. The current head fixes all of them and updates Issue #13 accordingly.
 
 This ADR remains documentation-only: no Runtime implementation, no Fake Host acceptance pass, no merge, no Ready transition, no APPROVE and no design freeze.
 

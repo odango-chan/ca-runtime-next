@@ -4,7 +4,7 @@
 - **Repository:** odango-chan/ca-runtime-next
 - **Subject:** PR #16 third design revision (`docs/design/python-native-skill-authoring-v0.1.md`, `docs/adr/0004-python-native-skill-authoring-v0.1.md`, `docs/architecture.md`, this record)
 - **Revision base reviewed and superseded:** `ae34ab32db42650977f77fa2b0b60bada29b26aa`
-- **Reviews being answered:** implementation-feasibility review `6257809651`, cross-artifact integration review `6257833237`, and the two independent reviews of the third-revision head `2793c18c` (`6258835189`, `6258835535`), whose P1/P2 findings are fixed at the current head
+- **Reviews being answered:** implementation-feasibility review `6257809651`, cross-artifact integration review `6257833237`, the two independent reviews of head `2793c18c` (`6258835189`, `6258835535`), and the two independent reviews of head `bf58a2f` (`6259264803`, `6259265222`), whose P1/P2 findings are fixed at the current head
 - **Architecture correction applied:** Python-native Runtime v0.1 is an independent new Runtime; backward compatibility with the YAML Runtime is not a v0.1 requirement.
 - **Target base:** `main @ c006e773e8105eb608685bee65b8e94b13cc0992`
 - **Date:** 2026-12-09
@@ -117,9 +117,18 @@ The claim remains withdrawn from the acceptance narrative. The durable reproduct
 7. **Phase B remains unauthorized.** No real E2E, YAML, Owner/Provider or 5GC evidence is implied.
 8. **PR #15 disposition.** Out of scope for this design and not a Phase A gate; the maintainer may handle it separately.
 
-## 8. Round-3 review corrections applied before re-review
+## 8. Review-round corrections applied before re-review
 
-After the two independent reviews of head `2793c18c`, the following corrections were made and are covered by the current document:
+Review-round → findings → closure mapping for this PR:
+
+| Round | Head reviewed | Review ids | Findings closed at this head |
+|---|---|---|---|
+| 1 | `ae34ab3` | `6256809027`, `6256831183` | six P1 and nine P2 design findings, closed by the second revision |
+| 2 | `2793c18c` | `6258835189`, `6258835535` | dropped capture/site metadata, verifier scope, evaluator contract, output storage, schema-valued `additionalProperties`, Evidence wording, NAS mapping, docstring rule, invalid-result semantics |
+| 3 | `bf58a2f` | `6259264803`, `6259265222` | success-terminal protocol, `sys.modules` assertion, digest retention, field parity, `RUN_BLOCKED`, `.pyi` typing, N1 alias, review attribution |
+| 4 | `d0fa86a` | closing delta review | pipeline-scoped `sys.modules` assertion, digest encoding, `RUN_BLOCKED` carve-out/test, attribution, §10.1 wording |
+
+After the independent review rounds on heads `2793c18c` and `bf58a2f`, the following corrections were made and are covered by the current document:
 
 - transfer/terminal lowering targets private `ctx` methods (`_next`/`_terminal`), the Node verifier owns zero nested `CodeType`s and allows `UNARY_POSITIVE`, and the exact call pattern is normative;
 - `ctx.succeed()` always returns a success terminal token, and `finish` maps it through blocker priority and the Goal gate, so a gate failure is `INCOMPLETE_GOAL_CHECKS`/`STALE_GOAL_CHECK`, never `NODE_RETURNED_WITHOUT_TRANSFER`;

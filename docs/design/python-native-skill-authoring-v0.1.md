@@ -3,7 +3,7 @@
 **Status:** Third-revision Draft design candidate. API freeze, ADR acceptance and implementation remain pending independent review.
 **Repository:** odango-chan/ca-runtime-next
 **Tracking:** Issue #13 / PR #16
-**Revision base for this pass:** `ae34ab32db42650977f77fa2b0b60bada29b26aa` (PR #16 head reviewed by `6257809651` and `6257833237`); corrected after the two independent reviews of head `2793c18c381ee4c7c0b2a81bae682ba08c6f3c50` (`6258835189` and `6258835535`)
+**Revision base for this pass:** `ae34ab32db42650977f77fa2b0b60bada29b26aa` (PR #16 head reviewed by `6257809651` and `6257833237`); corrected after the two independent reviews of head `2793c18c381ee4c7c0b2a81bae682ba08c6f3c50` (`6258835189` and `6258835535`) and the two independent reviews of head `bf58a2f39790815baf6b111001d4f4d1b669e4e6` (`6259264803` and `6259265222`)
 **Target base:** `main @ c006e773e8105eb608685bee65b8e94b13cc0992`
 **Scope:** A new, independent Python-native Runtime. The existing YAML Runtime (`run_procedure`, `SkillContract`, `Check`, `CallResult`) is unchanged and is not a dependency, compatibility target or migration source.
 
@@ -384,7 +384,7 @@ class PredicateEvidenceSlot:
     capability: Capability
     guarantee: str
     value_schema: SchemaRef
-    binding_type: SchemaRef | None       # optional refinement used for typing the evaluator input
+    binding_type: SchemaRef | None       # typing-only .pyi refinement; never constrains evaluator input or runtime validation
 
 
 @dataclass(frozen=True)
@@ -851,7 +851,7 @@ Registration is the only step that creates callables. It performs, in order:
 
 1. construction-token check;
 2. re-derive `module_id`, `contract_id`, `bindings_digest`, registry digests and `interpreter_tag`; reject any mismatch;
-3. re-derive `exec_image_digest` from the exact Section 4.6 Step 5 input list (`grammar_version`, `interpreter_tag`, `tree_digest`, `lowered_tree_digest`, `module_id`, `slot_table`, capture table, Predicate-site table and every retained `NodeCode` field); reject any mismatch;
+3. re-derive `exec_image_digest` from the exact Section 4.6 Step 5 input list (`grammar_version`, `interpreter_tag`, `tree_digest`, `lowered_tree_digest`, `module_id`, `slot_table`, the digest-relevant capture-table fields, the digest-relevant Predicate-site-table fields and the per-node fields enumerated in Step 5); reject any mismatch;
 4. resolve the capture and Predicate-site tables exactly as above and build `RegisteredCapture`/`RegisteredPredicateSite` tuples;
 5. build the private execution globals by resolving every `CodeSlot` to the exact canonical object from the contract (Section 4.6);
 6. create one `types.FunctionType` per `NodeCode` with `globals=exec_globals`, `name=node_name`, no defaults and no closure;
@@ -985,7 +985,7 @@ The CPython 3.11 Node-code opcode allowlist is exactly:
 
 **Version pin for both verifiers.** v0.1 supports exactly CPython 3.11 (Section 7.11). The opcode tables above are the CPython 3.11 tables. `parse_skill` performs the first exact-tag check before any parsing work, and every later pipeline stage (`validate_skill`, `lower_skill`, `register_skill`, `prepare_skill`, `run_nodes`) re-checks the tag and fails with `INTERPRETER_MISMATCH` before doing that stage's work; there is no multi-minor opcode matrix, no 3.12/3.13 mode and no provisional support statement in v0.1. A future minor requires a new design revision and an updated verifier table; it is not an implementation option. This closes the P1-08 scope ambiguity and P2 clarification (3).
 
-**Step 5 - assemble `LoweredSkillModule`.** The capture table and the Predicate-site table are built in ascending validated id order and must be dense (`captures[i].capture_id == i`, `predicate_sites[i].site_id == i`). The slot table is built in deterministic order: enum classes in first-use order (`Verdict`, `CallStatus`, `CommitState`, each at most once). No token slot exists, because every transfer and terminal form is lowered to a private `ctx` method. `exec_image_digest` is the SHA-256 of a domain-separated encoding of `grammar_version`, `interpreter_tag`, `tree_digest`, `lowered_tree_digest`, `module_id`, the slot table, the capture table, the Predicate-site table and, for each node code, `(co_name, co_code, co_consts, co_names, co_varnames, co_flags, allowed_attr_names)`. It never depends on `repr`, object addresses or dict iteration order.
+**Step 5 - assemble `LoweredSkillModule`.** The capture table and the Predicate-site table are built in ascending validated id order and must be dense (`captures[i].capture_id == i`, `predicate_sites[i].site_id == i`). The slot table is built in deterministic order: enum classes in first-use order (`Verdict`, `CallStatus`, `CommitState`, each at most once). No token slot exists, because every transfer and terminal form is lowered to a private `ctx` method. `exec_image_digest` is the SHA-256 of a domain-separated encoding of `grammar_version`, `interpreter_tag`, `tree_digest`, `lowered_tree_digest`, `module_id`, the slot table, the capture table, the Predicate-site table and, for each node code, `(co_name, co_code, co_consts, co_names, co_varnames, co_flags, allowed_attr_names)`. The capture table is hashed by exactly `(capture_id, node_name, local_name, capability_id, callable_id, output_schema ref + digest)` and the Predicate-site table by exactly `(site_id, node_name, phase, predicate_id, contract_digest)`; `span` is diagnostic only and does not participate. `NodeCode.capture_ids`, `predicate_site_ids` and `firstlineno` are retained for structural verification but are not digest inputs. `RegisteredSkill` retains these exact digest-relevant fields, so the digest is literally re-derivable from the registered artifact. The digest never depends on `repr`, object addresses or dict iteration order.
 
 **Step 6 - inject canonical bindings at registration, not at lowering.** Lowering does not need the contract object; it needs only the immutable binding snapshot recorded by validation (`bindings_digest`, slot identities, capture/site canonical ids). `register_skill(lowered, contract=...)` performs the injection:
 
@@ -1029,7 +1029,7 @@ function = types.FunctionType(
 2. The lowered tree has no module-level statements other than Node definitions; validation rejects any other module-level node before lowering, and the optional module docstring is stripped.
 3. No decorator survives to compilation; `node` is a static declaration consumed by the validator.
 4. No annotation or default expression survives to compilation, so function-object creation evaluates no author expression.
-5. `procedure.py` and `contract.py` never enter `sys.modules`; a test asserts `"procedure" not in sys.modules` and `"contract" not in sys.modules` after the full pipeline.
+5. `procedure.py` and `contract.py` never enter `sys.modules`; the pipeline test snapshots `sys.modules` before and after and asserts that the pipeline created no `procedure`, `contract` or `ca_runtime` entry (Section 14.2 item 7).
 6. No `.pyc` is produced; a test asserts the source directory is unchanged after parse/validate/lower/register.
 7. `__builtins__` is empty, so even an unexpected lowered global call has nothing to resolve except the declared slots.
 
@@ -1061,7 +1061,7 @@ Before the first Node executes, `run_nodes` MUST perform these binding checks an
 8. The contract `schema_registry.digest()` and `predicate_registry.snapshot_digest()` equal `registered.schema_registry_digest` and `registered.predicate_registry_digest`, and all three equal the values folded into `registered.module_id`.
 9. `registered.interpreter_tag == current_interpreter_tag()` and `registered.grammar_version == GRAMMAR_VERSION`; a mismatch is `BINDING_ERROR:INTERPRETER_MISMATCH` before any Node runs.
 10. The Node table contains exactly the validated Nodes, the entry exists, and every transfer target is present.
-11. `registered.exec_image_digest` and `registered.exec_namespace_digest` are re-derived from the retained artifact fields (Section 4.4) and the contract; the retained `module_code`/`node_codes` are re-verified structurally and by both verifiers, and `captures`, `predicate_sites` and `slot_table` are re-checked against the contract; any mismatch means the registered artifact was tampered with (`EXEC_IMAGE_INVALID`).
+11. `registered.exec_image_digest` and `registered.exec_namespace_digest` are re-derived from the retained artifact fields (Section 4.4), using the same digest-relevant capture/site fields and per-node field list as Section 4.6 Step 5, and the contract; the retained `module_code`/`node_codes` are re-verified structurally and by both verifiers, and `captures`, `predicate_sites` and `slot_table` are re-checked against the contract; any mismatch means the registered artifact was tampered with (`EXEC_IMAGE_INVALID`).
 
 `run_nodes` MUST reject a raw `ModuleType`, a `FunctionType`, a path string, a `ValidatedSkillModule`, a `LoweredSkillModule`, or any object that does not carry the `RegisteredSkill` token. There is no compatibility overload that accepts a module, a path, a YAML artifact or a partially validated artifact.
 
@@ -2232,7 +2232,7 @@ Contract of each operation:
 - `dispatch` derives the failure key from the Host result (`DENIED`, `OUTCOME_UNKNOWN`, `NOT_COMMITTED` when a current/prior record has that state, otherwise `FAILED`) and maps it directly to the blocker status. There is no per-call `failure_routes` override in v0.1; authors express routing with ordinary `if`/`elif`/`else` over `call_status`/`commit_state` (Section 5.6).
 - `verify_evidence` is the only path to `VerifiedEvidence`; it resolves `call_id` in `calls`, checks the capability identity, checks that `evidence` is a member of that call's `evidence` tuple, calls `HostPort.verify_evidence` with the exact invocation, capability, call id and descriptor, and treats anything other than `True` as unverified. It records `predicate_id` on success.
 - `evaluate_predicate` resolves `contract.ref` through the bound registry and performs the two-stage validation of Section 3.4: (1) argument shape (declared keyword names; exactly one `UseResult` per Evidence slot with the exact Capability, OK status and guarantee); (2) resolve each `EvidenceBinding` through `verify_evidence` (any failure yields UNKNOWN/`EVIDENCE_UNAVAILABLE`), substitute the slot value with the producing call's whole immutable `output_snapshot`, validate it against `slot.value_schema`, then validate the substituted Mapping against `bindings_schema`. It invokes the trusted evaluator with exactly one immutable Mapping, maps exceptions/invalid results as in Section 11.1, and returns a `PredicateEvaluation` without mutating blocker state. On an already blocked or closed Run it does not call the evaluator: it returns a recorded evaluation with `source="RUN_BLOCKED"`, `verdict=Verdict.UNKNOWN`, reason `RUN_BLOCKED`; `apply_predicate_evaluation` neither changes the existing blocker nor records a Goal pass, and `ctx.precondition`/`ctx.postcondition` return that UNKNOWN to author code.
-- `apply_predicate_evaluation` is the single state-mutating predicate step: it records the `PredicateEvaluation` in `predicate_evaluations`, sets the blocker to `FAILED` for FAIL and `FAILED` for an invalid result/binding, `UNRESOLVED` for UNKNOWN or exception, and records a Goal pass only for PASS on a Goal Predicate at the current revision. It returns the verdict or `None`. There is no route parameter.
+- `apply_predicate_evaluation` is the single state-mutating predicate step: it records the `PredicateEvaluation` in `predicate_evaluations`, sets the blocker to `FAILED` for FAIL and `FAILED` for an invalid result/binding, `UNRESOLVED` for UNKNOWN or exception, and records a Goal pass only for PASS on a Goal Predicate at the current revision. Exception: an evaluation with `source == "RUN_BLOCKED"` (the Run was already blocked/closed) is recorded but does not call `block()` and does not change the existing blocker or Goal set. It returns the verdict or `None`. There is no route parameter.
 - `succeed` always issues a terminal success token; `finish` decides the final status (blocker, Goal gate, or success). `fail`/`unknown`/`stop` issue the corresponding terminal tokens using the same blocker rules.
 - `finish` closes the kernel and returns `RunResult`. Terminal algorithm: a recorded blocker wins; otherwise a success terminal is evaluated against the Goal gate (`SUCCEEDED`, or `FAILED:INCOMPLETE_GOAL_CHECKS` / `FAILED:STALE_GOAL_CHECK`), a fail/unknown/stop terminal maps to its recorded blocker or `FAILED:STOP_WITHOUT_BLOCKER`, and a missing or non-token return is `FAILED:NODE_RETURNED_WITHOUT_TRANSFER` (a backstop unreachable for accepted source). `ctx.succeed()` on a blocked Run returns the blocker status instead of success.
 - `call_record(call_id)` is the read-only lookup used by `UseResult`, cross-Node capture and Predicate Evidence binding. It is the only way to obtain a stored output snapshot.
@@ -2303,6 +2303,7 @@ The Node adapter is the only place where the author-facing API meets the kernel.
 | Predicate FAIL | unchanged | unchanged | unchanged | unchanged | `FAILED` |
 | Predicate UNKNOWN / evaluator exception | unchanged | unchanged | unchanged | unchanged | `UNRESOLVED` |
 | Predicate invalid result/binding | unchanged | unchanged | unchanged | unchanged | `FAILED` |
+| Predicate call on blocked/closed Run (`RUN_BLOCKED`) | unchanged | unchanged | unchanged | unchanged | unchanged (existing blocker kept) |
 | Terminal success | unchanged | unchanged | unchanged | unchanged | none; outcome SUCCEEDED only if gate passes |
 | Terminal fail/unknown/stop | unchanged | unchanged | unchanged | unchanged | as recorded |
 
@@ -2349,7 +2350,7 @@ The kernel fixes this blocker priority:
 
 When `block()` is called again, a status with a higher rank replaces the recorded blocker; an equal or lower rank does not replace it. The recorded reason and cause call follow the winning blocker. This means a later `OUTCOME_UNKNOWN` can override an earlier known `FAILED`, but a later `FAILED` cannot hide an earlier `UNRESOLVED`. Tests must assert this behavior; no adapter or author code may redefine it.
 
-`SUCCEEDED` is never a blocker. It is issued only by `succeed()` after the Goal gate.
+`SUCCEEDED` is never a blocker. `finish()` issues it for a success terminal when blocker priority and the Goal gate both pass; `ctx.succeed()` only returns the success terminal token.
 
 ### 10.2 UNKNOWN semantics
 
@@ -2903,13 +2904,13 @@ Positive cases:
 4. `load_skill_source` reads one explicit file, computes the exact digest and rejects a BOM, non-UTF-8 bytes, an oversized file and a digest mismatch.
 5. `lower_skill` produces one `NodeCode` per Node, exactly the expected `CodeType` count in `module_code.co_consts`, and a stable `exec_image_digest` across two lowerings of the same input.
 6. `register_skill` creates exactly one `types.FunctionType` per Node with `__code__`, `__globals__`, `__defaults__ is None`, `__closure__ is None`, `__kwdefaults__ is None`, `__annotations__ == {}` and no `__wrapped__`.
-7. After the full pipeline, `"procedure" not in sys.modules`, `"contract" not in sys.modules`, `"ca_runtime" not in sys.modules`, no `__pycache__` entry is written, and no module-level statement was executed (a sentinel file/global would be observable if it had run). The test process itself imports `ca_runtime_native` because it is the Runtime under test; accepted source may import only the exact `ca_runtime_native` declarations, and an accepted source that imports `ca_runtime` is rejected by the import allowlist.
+7. The pipeline creates no new module entry: the test snapshots `before = set(sys.modules)` immediately before `prepare_skill`, then asserts `"procedure" not in (set(sys.modules) - before)`, `"contract" not in (set(sys.modules) - before)` and `"ca_runtime" not in (set(sys.modules) - before)`. An absolute `"ca_runtime" not in sys.modules` assertion is explicitly not required, because the documented full-suite CI imports `ca_runtime` in the unchanged legacy test modules during collection; only entries created by the pipeline are forbidden (or the pipeline may run in a fresh subprocess and that subprocess's `sys.modules` is inspected). The test process itself imports `ca_runtime_native` because it is the Runtime under test; accepted source may import only the exact `ca_runtime_native` declarations plus the fixture `contract` declarations (Section 12.1), and an accepted source that imports `ca_runtime` is rejected by the import allowlist. No `__pycache__` entry is written, and no module-level statement was executed (a sentinel file/global would be observable if it had run).
 8. `C`/`P` references are absent from the compiled image (folded to dense capture/site ids); `P.NAME` lowering records the exact canonical `predicate_id` in `LoweredPredicateSite` and no Name lookup reaches a module namespace.
 9. Lowering a validated module twice produces byte-identical `lowered_tree_digest`, capture/site tables and `exec_image_digest`.
 10. `ModuleImageVerifier` accepts the minimal canonical module image and rejects a retained module docstring, a replaced module image, an extra `STORE_NAME`, a reordered Node table and any non-canonical module opcode with `MODULE_IMAGE_INVALID`.
 11. `NodeCodeVerifier` accepts every Node of the fixture source and rejects a substituted code object, a non-allowlisted opcode, a backward jump, a forbidden global store/import/class opcode, an attribute name outside `allowed_attr_names`, a nested `CodeType` and a mismatched `KW_NAMES` tuple with `NODE_IMAGE_INVALID`.
 12. Module-docstring lowering: a source with a leading module docstring validates, lowers with the docstring stripped, keeps `tree_digest` distinct from `lowered_tree_digest`, and runs normally; the same tree with the docstring retained fails `MODULE_IMAGE_INVALID`.
-13. The complete MAS fixture source compiles and both verifiers accept every Node on CPython 3.11; the test asserts the exact disassembly of one transfer Node and one terminal Node (for example `LOAD_FAST ctx`, `LOAD_METHOD _next`, `LOAD_CONST <target>`, `PRECALL`/`CALL`, `RETURN_VALUE`) and asserts that each Node code object has zero nested `CodeType`s while `module_code.co_consts` has exactly one per Node.
+13. The complete MAS fixture source compiles and both verifiers accept every Node on CPython 3.11; the test asserts the exact disassembly of one transfer Node and one terminal Node (for example `LOAD_FAST ctx`, `LOAD_METHOD _next`, `LOAD_CONST <target>`, `PRECALL`/`CALL`, `RETURN_VALUE`) and of one Node containing a nested lowered call (for example `ctx._precondition(site_id, request=ctx._read_input(("supi",)))`), asserting the recursive `LOAD_FAST 0; LOAD_METHOD <name>` pattern at both call sites; it also asserts that each Node code object has zero nested `CodeType`s while `module_code.co_consts` has exactly one per Node.
 
 Negative cases MUST include, each asserting a located `Diagnostic` code:
 
@@ -2930,7 +2931,7 @@ Negative cases MUST include, each asserting a located `Diagnostic` code:
 - a lowered capture/site id out of range, a capture table entry with a different output Schema, a Predicate site with a wrong phase or a changed `contract_digest` -> `EXEC_IMAGE_INVALID` / `CAPTURE_BINDING_UNRESOLVED` / `PREDICATE_SITE_BINDING_UNRESOLVED` / `PREDICATE_PHASE_MISMATCH` before any Host call;
 - a `PredicateEvaluator` registered with a positional-output or keyword-only signature -> `EVALUATOR_SIGNATURE_INVALID` and no execution;
 - a Capability `output_schema` with a non-object root -> `CAPABILITY_OUTPUT_SCHEMA_INVALID` at contract build;
-- a Node image containing `PUSH_NULL`, a push-null `LOAD_GLOBAL`, a `CALL` whose target is not a lowered private `ctx` method, a token-class global, or a nested `CodeType` in a Node constant -> `NODE_IMAGE_INVALID`.
+- a Node image containing `PUSH_NULL`, a push-null `LOAD_GLOBAL`, a `CALL` whose receiver is a local/global/helper rather than `ctx` (for example `LOAD_FAST <local>; LOAD_METHOD _next; ...; CALL`), a broken `LOAD_FAST 0; LOAD_METHOD` adjacency, a token-class global, or a nested `CodeType` in a Node constant -> `NODE_IMAGE_INVALID`.
 
 Every negative case asserts that no Host invocation occurred and no Node record was created.
 
@@ -3050,6 +3051,7 @@ Additional assertions:
 9. Dedupe `MUTATION_PENDING`/`MUTATION_OUTCOME_UNKNOWN` -> `UNRESOLVED`, no automatic retry.
 10. A post-blocker `ctx.use` does not reach the Host and appends no mutation record.
 11. Replaying the same Fake Host session produces zero additional mutation submissions.
+12. A `ctx.precondition`/`ctx.postcondition` call after a blocker records `source="RUN_BLOCKED"`, returns `Verdict.UNKNOWN`, does not call the evaluator, does not change the existing blocker (for example an earlier `SAFE_STOPPED` stays `SAFE_STOPPED`, not `UNRESOLVED`) and does not record a Goal pass.
 
 ### 14.10 Goal and terminal tests (`tests/test_goal_gate.py`)
 
@@ -3063,7 +3065,7 @@ Additional assertions:
 8. `ctx.succeed()` after Goal re-evaluation in the final epoch yields `SUCCEEDED`.
 9. A RAF/unknown mutation present at `succeed()` time cannot yield `SUCCEEDED`.
 10. Every terminal path preserves `outcome.mutations`, `RunResult.calls` and `predicate_evaluations` records.
-11. `ctx.succeed()` on a failing or absent Goal gate returns `FAILED:INCOMPLETE_GOAL_CHECKS` / `FAILED:STALE_GOAL_CHECK`, never `NODE_RETURNED_WITHOUT_TRANSFER`; on a blocked Run it returns the blocker status.
+11. `ctx.succeed()` on a failing or absent Goal gate: the Run returns `FAILED:INCOMPLETE_GOAL_CHECKS` / `FAILED:STALE_GOAL_CHECK`, never `NODE_RETURNED_WITHOUT_TRANSFER`; on a blocked Run the Run returns the blocker status.
 
 ### 14.11 Kernel conformance tests (`tests/test_kernel_conformance.py`)
 
@@ -3169,7 +3171,7 @@ A Phase A Fake Host PASS proves only the internal authoring/runtime contract. It
 
 Status vocabulary: **DESIGN-CLOSED** means this revision supplies a concrete, implementable decision and an acceptance basis; it does not mean the design is accepted, implemented or independently verified. Every row remains subject to the next independent reviews.
 
-The matrix was reorganized for the independence decision: findings that required a legacy adapter, a shared kernel or backward compatibility are no longer "closed" — they are **void and removed** (Section 17.1.2), and the active findings no longer reference them.
+The review-round → findings → closure mapping is recorded in the companion self-review Section 8. The matrix was reorganized for the independence decision: findings that required a legacy adapter, a shared kernel or backward compatibility are no longer "closed" — they are **void and removed** (Section 17.1.2), and the active findings no longer reference them.
 
 #### 17.1.1 Active findings
 
