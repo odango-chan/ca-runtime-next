@@ -1,332 +1,607 @@
 # Python-native Skill Authoring v0.1 — Design Proposal
 
-**Status:** Draft design proposal  
-**Repository:** `odango-chan/ca-runtime-next`  
-**Tracking:** Issue #13  
-**Scope:** Independent Python Runtime; no dependency on the current YAML E2E
+**Status:** Revised Draft design candidate; API freeze is pending independent review  
+**Repository:** odango-chan/ca-runtime-next  
+**Tracking:** Issue #13 / PR #16  
+**Scope:** Independent Python-native Runtime; no dependency on the current YAML E2E
 
 ## 1. Decision summary
 
-This proposal defines a deliberately small authoring surface for deterministic Python Procedures:
+v0.1 uses a small, statically analyzable Python subset. Python remains the authoring syntax; the Runtime validates and lowers that subset before trusted execution.
 
-- `@node` declares a node.
-- `ctx.input` exposes the input object under its canonical Schema.
-- `ctx.use(CAPABILITY, ...)` invokes one declared Capability and returns a typed call result.
-- `ctx.precondition(PREDICATE, ...)` and `ctx.postcondition(PREDICATE, ...)` evaluate contract-backed predicates.
-- Ordinary Python `if / elif / else` expresses branching.
-- `ctx.next(target)` transfers control immediately to another node.
-- `ctx.succeed()`, `ctx.fail(...)`, `ctx.unknown(...)`, and `ctx.stop(...)` terminate the Procedure with distinct terminal outcomes.
-- A reference such as `create_context.context.session_keys` expresses a data dependency on a named result produced by an earlier node.
+The frozen candidate surface is:
 
-The authoring surface does **not** require `@procedure`, `@check`, a separate Graph DSL, `goto()`, `return`, `ctx.result()`, or an explicit per-call evidence map.
+- Top-level `@node` functions. The unique entry is inferred from the validated control-flow graph; `@node(entry=True)` is not part of v0.1.
+- `ctx.input` exposes the Invocation request under its canonical Schema.
+- `ctx.use(C.CAPABILITY, keyword=value, ...)` is the only Capability invocation API for READ and MUTATION.
+- The result is captured from its simple assignment name by the AST pass. Authors do not provide `bind=`.
+- `ctx.precondition(P.PREDICATE, ...)` and `ctx.postcondition(P.PREDICATE, ...)` use canonical Predicate references.
+- Ordinary Python `if / elif / else` expresses branches.
+- `ctx.next(node_name)` is an immediate, terminal control transfer for the current Node.
+- `ctx.succeed()`, `ctx.fail(reason)`, `ctx.unknown(reason)` and `ctx.stop()` terminate the Run.
+- Cross-Node results use a read-only reference such as `create_context.context.session_keys`.
 
-This is a design proposal, not an implementation claim. The current Runtime's Receipt, Evidence, CommitState, Host, and Reconcile semantics remain authoritative and must not be weakened by this authoring layer.
+The v0.1 authoring API does not expose `@procedure`, `@check`, explicit `bind=`, a separate Graph DSL, `goto()`, author-written `return`, a handwritten Evidence map, or dynamic Node registration.
 
-## 2. Relationship to Issue #13 and stage boundary
+This document is a design candidate, not a Runtime implementation claim. Existing Receipt, Evidence, CommitState, Host, action-budget, replay and Reconcile guarantees remain authoritative.
 
-Issue #13 originally deferred Python-native work until the CA-SL 1.6.0 YAML E2E milestone and asked that the Python project remain independent. This proposal resumes design in this repository without changing that boundary:
+## 2. Relationship to Issue #13, PR #15 and existing ADRs
 
-- Do not edit or depend on `ca-skills #105` or its YAML artifacts.
-- Do not migrate the current YAML E2E to Python.
-- Do not introduce MAS-specific business logic into Runtime.
-- Use the MAS Create Procedure only as an external authoring/acceptance fixture.
-- Do not change the current Runtime's evidence, receipt, reconciliation, replay, or mutation guarantees as part of syntax work.
+### 2.1 Explicit resolution of the competing proposals
 
-Issue #13's earlier preference to preserve `@procedure` and `@check` is explicitly reopened for design review. This proposal recommends removing both from the author-facing surface: the Procedure is the module-level collection of nodes, and predicates are typed contract references invoked through the execution context. This is a proposed change, not a silently assumed existing decision.
+Issue #13 originally asked to preserve the `@procedure` / `@node` / `@check` model unless design review changed it. PR #15 then delivered an isolated implementation experiment using:
 
-## 3. Author-facing syntax
+- `@node(entry=True)`;
+- explicit `ctx.use(..., bind="name")`;
+- run-scoped `node_name.bind_name.field` references;
+- a no-AST / no-static-Graph-IR boundary.
 
-### 3.1 Node declaration and entry discovery
+PR #16 proposes a different authoring contract. The two contracts must not be treated as interchangeable.
 
-A node is a top-level function decorated with `@node`:
+For the v0.1 design candidate, **PR #16 is the proposed normative authoring contract**:
 
-```python
-from ca_runtime import node
+| Concern | PR #16 v0.1 candidate | PR #15 prototype |
+|---|---|---|
+| Entry | Infer unique zero-in-degree Node | `@node(entry=True)` |
+| Result binding | AST captures simple assignment | Explicit `bind="name"` |
+| Static analysis | AST + CFG + binding dataflow | Executed trace only |
+| Predicate | Canonical `PredicateRef` registry | Existing `@check` callable |
+| Transfer | AST-lowered terminal return token | Private exception signal |
+| Status | Design candidate only | Separate executable prototype |
+
+PR #15 remains OPEN / Draft as an independently useful prototype and evidence of existing Runtime behavior. It is **not** the authoring API freeze target for v0.1. Do not merge it, close it, rebase it, or copy its implementation into #16 as part of this design revision. If #16 is accepted, its authoring contract supersedes the conflicting PR #15 conventions for the next implementation slice; that does not retroactively invalidate the prototype.
+
+ADR 0001 remains the accepted baseline for the original prototype. The proposed ADR 0004 in this PR records the requested v0.1 amendment. It does not silently change `main` or mark the amendment accepted before review. ADR 0003 in PR #15 remains historical/prototype-specific and is not modified.
+
+The existing `run_procedure` prototype is not migrated or removed by this design-only PR. The new Node-mode contract is specified independently; no compatibility adapter or dual authoring syntax is required for v0.1.
+
+### 2.2 Scope boundary
+
+- Independent work in ca-runtime-next only.
+- No edit to or dependency on ca-skills #105.
+- No binding to the current YAML E2E, its acceptance scripts, or its release sequence.
+- No MAS business logic in Runtime core.
+- MAS Create is an external authoring and Fake Host acceptance fixture only.
+- No change to existing Receipt, Evidence, CommitState, replay, authorization or Reconcile guarantees.
+- This PR remains documentation/design only: no Runtime implementation or passing integration test is claimed.
+
+## 3. Author-facing API
+
+### 3.1 Minimal example
+
+The example shows the public shape. C and P are namespaces of canonical references supplied by the bound Skill contract; they are not locally redefined Schemas.
+
+~~~python
+from ca_runtime import CallStatus, Verdict, node
 from contract import C, P
+
 
 @node
 def admit_request(ctx):
     verdict = ctx.precondition(
         P.PDU_ESTABLISH_REQUEST_ADMITTED,
         supi=ctx.input.supi,
+        pduSessionId=ctx.input.pduSessionId,
     )
-
-    if verdict.is_fail:
+    if verdict is Verdict.FAIL:
         ctx.next(failed)
-    elif verdict.is_unknown:
+    elif verdict is Verdict.UNKNOWN:
         ctx.next(unresolved)
     else:
         ctx.next(decode_n1)
 
+
 @node
 def decode_n1(ctx):
     decoded = ctx.use(C.PROTOCOL_NAS_5GSM_DECODE)
-    if decoded.call_status.is_unknown:
+
+    if decoded.call_status is CallStatus.OUTCOME_UNKNOWN:
         ctx.next(unresolved)
-    ctx.next(confirm_context)
+    elif decoded.call_status is CallStatus.DENIED:
+        ctx.next(safe_stopped)
+    elif decoded.call_status is not CallStatus.OK:
+        ctx.next(failed)
+
+    if decoded.protocol != "NAS_5GSM":
+        ctx.next(failed)
+    if decoded.status != "SUCCESS":
+        ctx.next(failed)
+    if decoded.messageType != "PDU_SESSION_ESTABLISHMENT_REQUEST":
+        ctx.next(failed)
+    if decoded.lifecycle != "CREATE":
+        ctx.next(failed)
+    if decoded.direction != "UE_TO_NETWORK":
+        ctx.next(failed)
+    if decoded.qualification.qualified is not True:
+        ctx.next(unresolved)
+    if decoded.header.pduSessionIdentity != ctx.input.pduSessionId:
+        ctx.next(failed)
+
+    ctx.next(validate_subscription)
+
 
 @node
-def confirm_context(ctx):
-    ctx.succeed()
+def validate_subscription(ctx):
+    validation = ctx.use(
+        C.MAS_SC_VALIDATE_SUBSCRIPTION,
+        ue_identity=ctx.input.supi,
+        psi=ctx.input.pduSessionId,
+        dnn=ctx.input.dnn,
+        sNssai=ctx.input.sNssai,
+    )
+    if validation.call_status is CallStatus.OUTCOME_UNKNOWN:
+        ctx.next(unresolved)
+    elif validation.call_status is CallStatus.DENIED:
+        ctx.next(safe_stopped)
+    elif validation.call_status is not CallStatus.OK:
+        ctx.next(failed)
 
-@node
-def failed(ctx):
-    ctx.fail("BUSINESS_PRECONDITION_FAILED")
-
-@node
-def unresolved(ctx):
-    ctx.unknown("EVIDENCE_OR_OUTCOME_UNKNOWN")
-```
-
-The module contains one Procedure. The entry node is inferred as the unique node with no incoming control-flow edges. Zero or multiple entry nodes are static errors. An explicit entry declaration can be reconsidered only if real use cases require it; it is not part of v0.1.
-
-All node functions must be top-level, have exactly one context parameter, and be decorated exactly once. Nested node definitions, dynamic node registration, and computed targets are rejected.
-
-### 3.2 Capability calls and typed results
-
-`ctx.use()` is the single author-facing invocation API for both READ and MUTATION Capabilities. The authoritative Capability Contract determines effect, input/output Schema, evidence guarantees, receipt requirements, and allowed outcomes. Authors must not infer effect from a method name.
-
-`ctx.use()` returns a typed `UseResult`:
-
-- `call_status`: Runtime/Host invocation status, distinct from business fields returned by the Capability.
-- Output fields: exposed directly according to the Capability output Schema.
-- Receipt / commit evidence: retained by the Runtime and available only through the documented typed evidence surface.
-- Provider business status remains a separate output field.
-
-For example, a successful READ call can return a business result whose `status == "UNAVAILABLE"`. That is not the same as a failed Runtime call. Static types and predicate evaluation must preserve this distinction.
-
-No second author-maintained argument Schema is introduced. Parameter names and types are derived from the canonical Capability Contract and referenced Schema. Unknown, missing, wrongly typed, or undeclared arguments fail before dispatch.
-
-### 3.3 Predicate calls
-
-Preconditions and postconditions are references to the canonical Predicate/Assurance contract:
-
-```python
-verdict = ctx.postcondition(
-    P.PDU_ESTABLISH_SUBSCRIPTION_VALID,
-    result=validation,
-)
-```
-
-The Predicate Contract declares the required evidence and input bindings. Runtime validates the supplied values against that contract and derives the Evidence binding; authors do not repeat guarantee identifiers in a handwritten evidence map.
-
-A predicate result has three-valued semantics: PASS, FAIL, UNKNOWN. UNKNOWN must never be coerced to PASS or treated as a normal negative business fact.
-
-### 3.4 Branching and immediate control transfer
-
-Use ordinary Python `if / elif / else`:
-
-```python
-if verdict.is_fail:
-    ctx.next(failed)
-elif verdict.is_unknown:
-    ctx.next(unresolved)
-else:
     ctx.next(create_context)
-```
 
-`ctx.next(target)` is a terminal operation for the current node. It transfers control to the target node immediately. No subsequent statement in the current node may execute.
 
-The same rule applies to terminal operations `ctx.succeed()`, `ctx.fail()`, `ctx.unknown()`, and `ctx.stop()`. Their return type is `NoReturn` in generated type information.
-
-Implementation recommendation: these methods raise a private control-transfer signal caught only at the Node Runner boundary. The signal is an implementation mechanism, not an author-facing exception. The authoring subset must disallow broad exception handlers that could intercept or suppress it. The Runner must reject invalid targets and terminal-state misuse.
-
-This is a control-flow transfer, not a Python `return`, and not a transfer to the next textual function in the file.
-
-### 3.5 Named result bindings and cross-node references
-
-A result assigned from `ctx.use()` is addressable by its node and local assignment name:
-
-```python
 @node
 def create_context(ctx):
-    context = ctx.use(C.MAS_SC_CONTEXT_CREATE, ...)
+    context = ctx.use(
+        C.MAS_SC_CREATE_SM_CONTEXT,
+        ue_identity=ctx.input.supi,
+        psi=ctx.input.pduSessionId,
+        dnn=ctx.input.dnn,
+        sNssai=ctx.input.sNssai,
+    )
+    if context.call_status is CallStatus.OUTCOME_UNKNOWN:
+        ctx.next(unresolved)
+    elif context.call_status is CallStatus.DENIED:
+        ctx.next(safe_stopped)
+    elif context.call_status is not CallStatus.OK:
+        ctx.next(failed)
+
     ctx.next(register_uecm)
+
 
 @node
 def register_uecm(ctx):
     registration = ctx.use(
-        C.MAS_SC_UECM_REGISTER,
+        C.MAS_SC_REGISTER_UECM,
+        ue_identity=ctx.input.supi,
+        psi=ctx.input.pduSessionId,
         sessionKeys=create_context.context.session_keys,
     )
-```
+    if registration.call_status is not CallStatus.OK:
+        ctx.next(unresolved)
+    ctx.next(confirm_context)
 
-The reference shape is:
 
-`<node_name>.<assignment_name>.<output_schema_field>`
+@node
+def confirm_context(ctx):
+    context = ctx.use(
+        C.MAS_CONTEXT_READ,
+        supi=ctx.input.supi,
+        pduSessionId=ctx.input.pduSessionId,
+        contextKind="sc",
+    )
+    if context.call_status is CallStatus.OUTCOME_UNKNOWN:
+        ctx.next(unresolved)
+    elif context.call_status is CallStatus.DENIED:
+        ctx.next(safe_stopped)
+    elif context.call_status is not CallStatus.OK:
+        ctx.next(failed)
 
-There is no implicit `.output` wrapper. There is no array-index-based binding convention. Runtime values must conform to the output Schema before they can be referenced.
+    verdict = ctx.postcondition(
+        P.MAS_SM_CONTEXT_ESTABLISHED,
+        context=context,
+    )
+    if verdict is Verdict.PASS:
+        ctx.succeed()
+    elif verdict is Verdict.FAIL:
+        ctx.next(failed)
+    else:
+        ctx.next(unresolved)
 
-The assignment name is part of the Procedure's stable dataflow interface. Reassigning a result variable, shadowing it, mutating a prior result, or referencing a field not declared by the output Schema is rejected in v0.1.
 
-## 4. Static analysis and execution model
+@node
+def failed(ctx):
+    ctx.fail("MAS_CREATE_FAILED")
 
-### 4.1 AST is the source of metadata, not a security sandbox
 
-The initial implementation should retain trusted Python execution as defined by the existing Runtime architecture, with a strict AST validator/metadata extractor in front of it.
+@node
+def unresolved(ctx):
+    ctx.unknown("MAS_CREATE_UNRESOLVED")
 
-The AST pass derives:
 
-- Node declarations and unique entry.
-- Calls to `ctx.use`, preconditions, and postconditions.
-- Assignment names for result capture.
-- `ctx.next` edges and terminal edges.
-- Branch conditions and control-flow joins.
-- Node-to-node data dependencies.
-- Capability and Predicate references.
-- Static type and Schema constraints.
+@node
+def safe_stopped(ctx):
+    ctx.stop()
+~~~
 
-An AST allowlist is not an OS/process security boundary. Generated or third-party code must not be described as sandboxed merely because the AST is validated. Only trusted Skill source may be executed in the initial model. Any later untrusted-code execution requires a separately designed isolation boundary.
+The complete MAS fixture is specified in Section 9; this abbreviated example is not a replacement for its acceptance assertions.
 
-### 4.2 Result capture
+### 3.2 Public signatures and types
 
-Python does not provide a reliable general-purpose way to inspect a function's local variables after execution. The implementation must not depend on `locals()` snapshots.
+The v0.1 author-facing signatures are fixed as follows:
 
-Recommended implementation: an AST transformation rewrites each accepted assignment from `ctx.use()` into an equivalent single-evaluation form that also records the named result in the Node execution frame. Conceptually:
-
-```python
-context = ctx.use(C.MAS_SC_CONTEXT_CREATE, ...)
-```
-
-becomes an internal form equivalent to:
-
-```python
-context = ctx._capture("context", ctx.use(C.MAS_SC_CONTEXT_CREATE, ...))
-```
-
-The helper is internal and unavailable as an author API. Evaluation order and single invocation must be preserved. Capture occurs only after a call returns a valid structured result; an unknown/failed dispatch must not fabricate an output binding.
-
-### 4.3 Control-flow and dataflow validation
-
-The static analyzer must build a control-flow graph from explicit `ctx.next()` and terminal operations, including branch conditions.
-
-A referenced producer node must dominate the consuming node: every path from the entry to the consumer must pass through the producer. A value produced only on one side of a conditional cannot be referenced unconditionally after the branch. v0.1 rejects ambiguous optional bindings rather than silently injecting null or stale values.
-
-The analyzer must also reject:
-
-- Duplicate node names or duplicate result names in one node.
-- Missing or ambiguous entry nodes.
-- Missing node targets and dynamic `ctx.next` targets.
-- Unreachable nodes.
-- Cycles unless a separately reviewed bounded-loop design is added.
-- A non-terminal path that falls off the end of a node.
-- Use of a result before its producer is available.
-- A cross-node field absent from the producer's output Schema.
-- A Capability call with invalid arguments or a Predicate with invalid bindings.
-- A path that reaches success without satisfying the declared Goal postcondition.
-
-### 4.4 IDE support
-
-The same contract metadata and AST model should generate:
-
-- `.pyi` declarations for `ctx`, Capability references, Predicate references, and Node result references.
-- Pylance/Pyright-compatible field completion and diagnostics.
-- A control-flow graph for the preview.
-- A data-dependency graph for cross-node references.
-- Diagnostics that point to the source expression and identify the violated Schema/contract rule.
-
-No hand-maintained duplicate graph file is introduced. The Python source remains authoritative.
-
-## 5. Outcome and safety semantics
-
-The authoring layer must preserve the Runtime's existing state machine. At minimum:
-
-| Condition | Procedure outcome | Required behavior |
+| API | Signature | Meaning |
 |---|---|---|
-| Goal postcondition PASS | SUCCEEDED | Complete only with required Evidence |
-| Explicit business failure | FAILED | Stop; preserve completed effects |
-| Proven NOT_COMMITTED | FAILED or explicit safe branch | Preserve Receipt; no implicit retry |
-| DENIED | SAFE_STOPPED | Do not continue mutation path |
-| OUTCOME_UNKNOWN | UNRESOLVED | Reconcile the exact original operation |
-| Predicate UNKNOWN | UNRESOLVED | Never coerce to PASS |
-| Host/evidence lookup unavailable | UNRESOLVED | Do not infer commit or no-commit |
+| Node | `@node def name(ctx): ...` | Declare one top-level Node |
+| Capability | `ctx.use(capability, **keyword_arguments) -> UseResult` | Invoke one canonical READ or MUTATION Capability |
+| Precondition | `ctx.precondition(predicate, **bindings) -> Verdict` | Evaluate an input/admission Predicate |
+| Postcondition | `ctx.postcondition(predicate, **bindings) -> Verdict` | Evaluate a Predicate using declared bindings and verified Evidence |
+| Transfer | `ctx.next(target) -> NoReturn` | Transfer to one statically declared Node |
+| Success | `ctx.succeed() -> NoReturn` | Attempt Goal-gated successful termination |
+| Failure | `ctx.fail(reason) -> NoReturn` | Terminate as FAILED |
+| Unknown | `ctx.unknown(reason) -> NoReturn` | Terminate as UNRESOLVED |
+| Safe stop | `ctx.stop() -> NoReturn` | Terminate as SAFE_STOPPED when a safe-stop blocker exists |
 
-The exact public enum names must be reconciled with the existing Runtime types during implementation. This document does not authorize renaming or weakening existing Receipt, CommitState, Evidence, replay, or Reconcile semantics.
+The framework types retain their existing names and values:
 
-A node-level failure after prior committed mutations must not imply rollback. The Runtime must preserve receipts and evidence for already completed operations.
+- `CallStatus`: `OK`, `FAILED`, `DENIED`, `OUTCOME_UNKNOWN`.
+- `CommitState`: `COMMITTED`, `NOT_COMMITTED`, `OUTCOME_UNKNOWN`.
+- `Verdict`: `PASS`, `FAIL`, `UNKNOWN`.
+- `RunStatus`: `SUCCEEDED`, `FAILED`, `SAFE_STOPPED`, `UNRESOLVED`.
 
-## 6. MAS Create as an external acceptance fixture
+There are no convenience properties such as `verdict.is_fail` or `call_status.is_unknown` in v0.1. Authors compare the canonical enum members directly, for example `verdict is Verdict.FAIL` and `result.call_status is CallStatus.OUTCOME_UNKNOWN`.
 
-Use the established MAS 1.6.0 Create Procedure as a syntax/Runtime fixture only. It is not a new Runtime dependency and must not be copied into Runtime business logic.
+`UseResult` exposes:
 
-The fixture has 16 sequential nodes:
+- `call_status`: the Runtime/Host invocation status;
+- `commit_state`: the verified mutation state for MUTATION calls, or `None` for READ calls;
+- output fields directly, as declared by the Capability output Schema.
 
-1. Admit request
-2. Decode N1
-3. Validate subscription
-4. Secondary authentication
-5. Create SM context
-6. Register UECM
-7. Create initial SM policy
-8. Decide UP anchor
-9. Allocate UE address
-10. Update SM policy
-11. Create charging
-12. Create UP session
-13. Signal access network
-14. Activate forwarding
-15. Emit establishment events
-16. Confirm final context
+The Runtime metadata names `call_status` and `commit_state` are reserved and cannot also be declared as business output fields. Output values are immutable/read-only to Skill code. Output fields are accessible only after the corresponding call is known `OK`; a failed or unresolved call does not fabricate a business output object.
 
-The fixture exercises 13 Owner MUTATION calls and two Provider READ calls. The initial admission step is a Predicate/precondition; the final context confirmation is a Provider READ. Capability identifiers and field names must be loaded from the pinned, reviewed Contract/Schema artifacts at test time, not guessed from friendly names in this document.
+C resolves to the exact canonical Capability references bound in the Skill contract. P resolves to immutable Predicate references in the canonical Predicate registry. Unknown, duplicate, stale or noncanonical references fail before dispatch/evaluation.
 
-The N1 Decode result must materially participate in the business decision. At minimum the fixture validates protocol, decode status, message type, lifecycle, direction, qualification, and PSI correlation. SBI remains the source for DNN and S-NSSAI where those are not supplied by the relevant NAS message. Runtime call status must not be confused with NAS business status.
+### 3.3 Predicate contract and evidence binding
 
-The fixture must include failure and unknown paths for both READ and MUTATION calls, plus a successful Create path.
+`PredicateRef` is a typed immutable identifier, not an executable function supplied by arbitrary Procedure source. The bound Predicate registry resolves each reference to a `PredicateContract` containing:
 
-## 7. Fake Host integration acceptance
+- the canonical Predicate ID and phase (`PRECONDITION` or `POSTCONDITION`);
+- the input Schema for named bindings;
+- the required Evidence slots, including the producing Capability and guarantee identity;
+- whether the Predicate is a declared Goal Predicate;
+- the trusted pure evaluator that returns exactly one `Verdict`.
 
-Implement a deterministic Fake Host that conforms to the same Host/Capability interface as the real Runtime. It must not bypass the Runtime by calling MAS HTTP endpoints directly.
+The registry is bound by the Host when the Skill is selected. The Procedure does not define a second Predicate Schema, duplicate guarantee identifiers, or embed an ad-hoc evaluator. An unresolved or ambiguous Predicate reference fails closed.
 
-Required scenarios:
+`ctx.precondition()` accepts only a Predicate declared for the precondition phase. It validates the supplied request bindings and evaluates the canonical predicate. It does not manufacture Evidence.
 
-1. **Happy path:** all 16 nodes execute in the expected order; 15 Capability invocations are observed; final Goal is PASS; every required Receipt/Evidence record is present.
-2. **Immediate transfer:** place a side-effecting sentinel statement after `ctx.next()`; prove it is never executed.
-3. **Result capture:** a `ctx.use()` call executes exactly once and the assigned result is available to later nodes under the declared name.
-4. **Schema rejection:** missing/extra/wrongly typed Capability arguments fail before Host dispatch.
-5. **Branch dominance:** reject a consumer that references a result produced only on one mutually exclusive branch.
-6. **READ distinction:** a successful Provider READ returning business status UNAVAILABLE remains a successful call and is interpreted by its Predicate.
-7. **Mutation committed:** Owner Receipt plus Commit Proof produces COMMITTED according to existing Runtime rules.
-8. **Mutation unknown:** missing, mismatched, or unavailable evidence remains OUTCOME_UNKNOWN and enters UNRESOLVED.
-9. **Reconcile:** reconcile the exact original operation; never issue a new mutation as a retry.
-10. **Denied / proven not committed:** preserve the existing safe-stop and no-side-effect guarantees.
-11. **Replay:** durable replay produces zero additional mutation.
-12. **Negative graph tests:** missing entry, multiple entries, unreachable node, missing target, cycle, fall-through, and invalid result reference all fail closed.
+`ctx.postcondition()` accepts only a postcondition Predicate. Its named values must resolve to the exact `UseResult` objects required by that Predicate contract. Runtime derives the Evidence binding from those results, verifies provenance/freshness through HostPort, checks the required guarantee identities, and only then invokes the evaluator. Skill authors do not pass a handwritten `evidence={...}` map.
 
-The Fake Host must assert invocation count, order, input payloads, result payloads, receipts, evidence, final state, and mutation count. A passing syntax test alone is not E2E acceptance.
+The Node-mode Skill contract declares `goal_predicates: tuple[PredicateRef, ...]`. `ctx.succeed()` is accepted only when every declared Goal Predicate has a current PASS in the latest valid Observation epoch and all existing Runtime success gates pass. An Operation or a later Observation invalidates stale Goal PASS exactly as the current Runtime contract requires.
 
-## 8. Implementation sequence
+The new Node-mode Predicate registry replaces `@check` as the v0.1 author-facing mechanism. It does not silently reinterpret the existing `run_procedure` prototype's `goal_checks`; migration of that separate prototype is outside this design PR.
 
-Keep implementation small and independently reviewable:
+## 4. Node discovery and control-flow semantics
 
-- **A. Authoring contract:** finalize public types, decorator behavior, context method signatures, and terminal outcome names.
-- **B. Node assembly:** discover decorated nodes, infer unique entry, validate graph shape.
-- **C. `ctx.next` control transfer:** implement immediate transfer and terminal outcomes; prove post-transfer statements are unreachable at runtime.
-- **D. `ctx.use` result capture:** AST rewrite/capture, output Schema validation, exactly-once dispatch.
-- **E. Cross-node references:** Node result namespace, dominance checks, `.pyi` generation.
-- **F. Predicate/Evidence binding:** bind predicate requirements from canonical contracts without handwritten evidence maps.
-- **G. Fake Host MAS Create:** execute happy and negative paths through the actual Runtime.
-- **H. Independent review:** first review the implementation against this design; then perform a separate integration review against the existing Runtime guarantees.
+### 4.1 Entry and graph rules
 
-Do not combine all stages into a large unreviewable change. Do not merge or release until the user separately authorizes it.
+- Every Node is a top-level function decorated exactly once with `@node`.
+- Each Node has exactly one positional parameter named `ctx`; defaults, variadic arguments and keyword-only parameters are rejected.
+- Node names are unique within the Skill module.
+- All `ctx.next()` targets must be direct references to Nodes declared in that same module.
+- The entry Node is the unique Node with zero incoming control-flow edges in the validated graph.
+- Zero or multiple entry Nodes are static errors. There is no `entry=True` override in v0.1.
+- Every Node must be reachable from the entry.
+- The graph is acyclic in v0.1. Loops, recursion and cycles are rejected; no implicit retry loop exists.
+- Every reachable path through a Node must end in `ctx.next()` or one terminal operation. Falling off the end is a static error; the Runtime also fails closed if it occurs.
 
-## 9. Non-goals
+The analyzer derives edges from every branch of each `if / elif / else` and from statically resolved `ctx.next()` calls. It does not infer edges from textual function order.
 
-- No YAML compatibility layer or automatic migration.
-- No modification to the current YAML E2E or `ca-skills #105`.
-- No MAS business logic in Runtime.
-- No Decision Model, Capability Plan, or Procedure generator.
-- No unrestricted Python execution or claim of sandbox security.
-- No automatic retry of unknown mutations.
+### 4.2 Immediate transfer: no exception signal
+
+`ctx.next()` and terminal calls are language intrinsics, not ordinary callback methods. The AST lowerer recognizes them only as standalone expression statements and rewrites them to an explicit private return token from the current Node:
+
+- `ctx.next(target)` lowers to a private Node-transfer return token;
+- `ctx.succeed()`, `ctx.fail(...)`, `ctx.unknown(...)` and `ctx.stop()` lower to private terminal return tokens;
+- the Node Runner receives and interprets the token; the target Node starts only after the current Node function has returned.
+
+The implementation must **not** use a `BaseException`-derived transfer signal for the v0.1 contract. This avoids interception by `except BaseException` and avoids relying on exception unwinding for ordinary transfer.
+
+The source grammar additionally rejects all constructs that can run cleanup or suppress a transfer during unwinding or return:
+
+- `try`, `except`, `finally` and `except*`;
+- `with` and `async with`;
+- async functions, `await`, generators and `yield`;
+- arbitrary helper calls or nested functions that could hide transfer interception.
+
+Node-authored `return` is forbidden. Only the AST lowerer may insert the internal return token. `ctx.next()` must be a direct standalone statement with one statically known Node target; it cannot be stored, returned, passed as an argument, or used inside an expression.
+
+This is the enforceable v0.1 guarantee: for every accepted source program, a transfer is lowered to a function return, and the accepted grammar contains no `finally`, context manager, exception handler, helper callback or other author construct that can intercept or override it. AST validation is still not a security sandbox; only trusted Skill source may execute.
+
+### 4.3 Terminal behavior
+
+- `ctx.succeed()` returns a terminal success token only if no blocker exists and the Goal/Evidence gates pass. Otherwise the Runtime returns the existing failure or unresolved outcome.
+- `ctx.fail(reason)` terminates as `RunStatus.FAILED`; prior committed effects and their Receipts remain recorded.
+- `ctx.unknown(reason)` terminates as `RunStatus.UNRESOLVED`. It is an outcome marker only; it does not call Reconcile, retry an operation, or dispatch a new mutation.
+- `ctx.stop()` terminates as `RunStatus.SAFE_STOPPED` only when the Runtime has a safe-stop blocker such as a verified DENIED result. Calling it without such a blocker fails closed as `STOP_WITHOUT_BLOCKER`.
+
+An unresolved path may route to a dedicated terminal Node for a stable reason code, but that Node may not issue another Capability call. The AST validator checks this property and the Runtime enforces it dynamically.
+
+## 5. AST capture, binding and dataflow
+
+### 5.1 Assignment capture
+
+The only accepted Capability-result binding form is one simple assignment whose right-hand side is one direct `ctx.use()` call:
+
+~~~python
+context = ctx.use(C.MAS_SC_CREATE_SM_CONTEXT, ...)
+~~~
+
+The AST lowerer rewrites it to an internal single-evaluation capture equivalent to:
+
+~~~python
+context = ctx._capture("context", ctx.use(C.MAS_SC_CREATE_SM_CONTEXT, ...))
+~~~
+
+The internal helper is not an author API. The call is evaluated exactly once. Capture records the returned `UseResult` in the current Run under `(node_name, assignment_name)`. It does not capture `locals()`, inspect stack frames, or persist outputs between Runs.
+
+A failed or unresolved call may still have a `UseResult` binding so the author can inspect `call_status` and `commit_state`; it does not have business output fields. The binding is never populated with fabricated or stale data.
+
+The assignment target must be one simple local name. Reassignment, destructuring, tuple unpacking, chained assignment, aliasing, deletion, shadowing and duplicate binding names are rejected.
+
+### 5.2 Cross-Node output namespace
+
+Each decorated Node symbol resolves, during an active Run, to a read-only output namespace backed by that Run's binding store. Therefore:
+
+~~~python
+create_context.context.session_keys
+~~~
+
+means the `UseResult` named `context` captured while Node `create_context` executed, followed by the declared output field `session_keys`.
+
+The namespace is not a mutable module global. Access outside the active Run, before the producer has executed, after the Run has closed, or to an unavailable binding raises a binding error. Values are defensive/read-only views; mutating a prior Node's output is forbidden.
+
+The `.pyi` generator describes each Node's captured result names and each result's output Schema. It does not invent fields or duplicate Schema definitions.
+
+### 5.3 Binding-level dominance
+
+Node-level dominance alone is insufficient. The analyzer must prove dominance for the exact assignment site that creates each binding.
+
+For every local or cross-Node reference:
+
+1. Identify the exact assignment statement that creates the binding.
+2. Build a statement-level CFG for the Node body and a combined inter-Node CFG for the Skill.
+3. Prove that the assignment site dominates the read: every path from the entry to that read executes that exact assignment first.
+4. At every branch join, all incoming paths must carry the same available binding definition. A binding created on only one side of a branch is unavailable after the join.
+5. Reject multiple definitions, reassignment, aliasing and branch-dependent definitions of the same binding.
+6. Validate the referenced field against the producer Capability's canonical output Schema.
+
+This rejects the following even though `create` as a Node may dominate `consume`:
+
+~~~python
+@node
+def create(ctx):
+    if ctx.input.create_token:
+        token = ctx.use(C.CREATE_TOKEN)
+        ctx.next(consume)
+    else:
+        ctx.next(consume)
+
+
+@node
+def consume(ctx):
+    use(create.token.value)
+~~~
+
+The assignment to `token`, not merely the Node `create`, must dominate the reference.
+
+### 5.4 Status-sensitive output availability
+
+A `UseResult` binding is available for reading framework metadata immediately after the call returns. Business output fields are available only on paths where the analyzer proves `call_status is CallStatus.OK`.
+
+The v0.1 analyzer recognizes direct identity/equality guards against canonical `CallStatus` members in `if / elif / else` branches. A path that does not prove `OK` cannot read business output fields. If the analyzer cannot prove the refinement, it rejects the reference. Runtime performs the same check at dereference time as a fail-closed backstop.
+
+For mutation results, `commit_state` is framework metadata and may be inspected independently of business output availability. A `COMMITTED` state is not by itself proof that an unrelated Goal Predicate passed.
+
+## 6. Canonical Capability and Schema rules
+
+- `ctx.use()` accepts one canonical Capability reference from C and explicit keyword arguments only.
+- No positional arguments, `*args`, `**kwargs`, dynamic Capability lookup or computed Capability IDs.
+- Capability effect (READ or MUTATION), input/output Schema, Callable binding, required Evidence guarantees, Receipt policy and allowed outcomes come only from the canonical bound Capability contract.
+- Input arguments are validated against the canonical input Schema before Host dispatch. Missing, extra, wrongly typed or undeclared arguments fail closed without dispatch.
+- Host validates the result Schema and Owner proof before Runtime makes the `UseResult` available.
+- Cross-Node field references are statically validated against the exact output Schema. Unknown fields fail before execution.
+- Runtime metadata fields (`call_status`, `commit_state`) are reserved and cannot collide with business output properties.
+- The NAS Decode Provider READ receives raw N1 material through the Host's private artifact slot. The raw bytes are not a Skill-authored Capability argument and are not exposed to the LLM or Procedure source.
+- No second Schema language, hand-maintained input/output model, or parallel Capability registry is introduced.
+
+## 7. Outcome, UNKNOWN and Reconcile ownership
+
+The Runtime state machine remains the source of truth. The Host remains the authority for authorization, dispatch accounting, Owner proof verification, Receipt binding and Reconcile. Skill code cannot perform Reconcile itself.
+
+| Host/Predicate result | UseResult / Verdict | Run behavior |
+|---|---|---|
+| READ succeeds; business output says `UNAVAILABLE` | `CallStatus.OK`; business status remains `UNAVAILABLE` | Predicate evaluates the business fact; Runtime does not rewrite it as a call failure |
+| MUTATION has verified Receipt + Commit Proof | `CallStatus.OK`, `CommitState.COMMITTED` | Continue only after required Evidence is verified |
+| Original MUTATION is verified NOT_COMMITTED | `CallStatus.FAILED`, `CommitState.NOT_COMMITTED` | Preserve the original Receipt; no automatic retry in this Run |
+| Original MUTATION remains unresolved after Host Reconcile | `CallStatus.OUTCOME_UNKNOWN`, `CommitState.OUTCOME_UNKNOWN` | Run becomes `UNRESOLVED`; no subsequent mutation is dispatched |
+| Dispatch is denied before any effect | `CallStatus.DENIED` | Run becomes `SAFE_STOPPED`; no mutation is dispatched |
+| Predicate returns UNKNOWN | `Verdict.UNKNOWN` | Run becomes `UNRESOLVED`; never coerce to PASS |
+| Evidence or proof is missing, mismatched, stale or unverifiable | `OUTCOME_UNKNOWN` / `UNKNOWN` | Preserve uncertainty; do not infer failure, commit or no-commit |
+
+The Host reconciles the exact original operation and Receipt. A verified COMMITTED result may be accepted as the outcome of that original operation. A verified NOT_COMMITTED result does **not** authorize an automatic retry. Any retry requires a new, explicitly requested and re-authorized Invocation with a new linked Receipt. If Host Reconcile remains unresolved, the Skill cannot retry or dispatch a substitute mutation.
+
+`ctx.unknown(reason)` does not initiate Reconcile and does not authorize a retry. It only records the terminal `UNRESOLVED` outcome after the Host/Runtime boundary has established uncertainty. The Runtime preserves all earlier committed Receipts and never implies rollback of completed effects.
+
+## 8. AST v0.1 grammar: allow and deny
+
+The validator uses a closed allowlist. Any AST node not listed below is rejected with a source-located diagnostic before the Skill is invoked.
+
+| Area | Allowed in v0.1 | Rejected in v0.1 |
+|---|---|---|
+| Module | Optional module docstring; approved imports; top-level `@node` functions | Executable module statements, classes, nested definitions, dynamic registration |
+| Imports | `from ca_runtime import node, CallStatus, CommitState, Verdict`; `from contract import C, P` | All other imports, wildcard imports, import aliases, imports inside Nodes, `__import__` |
+| Functions | Top-level `@node`; exactly one `ctx` positional parameter | Other decorators, stacked decorators, defaults, `*args`, `**kwargs`, nested functions, lambdas |
+| Assignment | One simple name target; direct `ctx.use`, `ctx.precondition`, `ctx.postcondition` result assignment; one assignment per name | Chained assignment, reassignment, augmented assignment, destructuring, aliasing, `del`, `global`, `nonlocal`, walrus |
+| Statements | Assignment, expression statement for an approved `ctx` intrinsic, `if / elif / else` | `return`, `raise`, `assert`, `pass`, `break`, `continue`, `try`, `except`, `finally`, `with`, loops, `match`, async, `yield` |
+| Expressions | Constants; local names; approved public attributes; literal-key mapping subscripts; tuple/list/dict literals; arithmetic; comparisons; boolean operators; unary `not`, `+`, `-` | Comprehensions, generators, lambda, f-strings with arbitrary formatting calls, dynamic attribute access, slices, reflection, arbitrary object construction |
+| Calls | Direct `ctx.use`, `ctx.precondition`, `ctx.postcondition`, `ctx.next`, `ctx.succeed`, `ctx.fail`, `ctx.unknown`, `ctx.stop` | Arbitrary function/method calls, callbacks, decorators at runtime, `getattr`, `setattr`, `vars`, `locals`, `globals`, `eval`, `exec`, `compile`, `open`, subprocess, network and filesystem APIs |
+| Control targets | Direct Node symbol declared in the same module | String targets, computed targets, aliases, imported Nodes, runtime registration |
+| Data references | Local names and `node_name.binding.schema_field` validated against Schema | Missing binding, non-dominating binding, unknown field, writes to Node outputs |
+
+Additional exact rules:
+
+- `ctx.use()` arguments are keyword-only and statically named; no unpacking.
+- `ctx.next()` and terminal operations are direct standalone statements only.
+- `ctx.next()` target is a direct Node name, not a string or expression.
+- `ctx.use()` result assignment is one direct call to one simple name.
+- Predicate and Capability references are direct attributes of C and P; no dynamic indexing.
+- Mapping subscripts use a literal string or integer key only.
+- Calls in branch conditions are rejected. Branch conditions use already-bound values and pure operators.
+- Node-authored `return` is rejected; internal returns exist only in lowered code.
+- Any attempt to intercept transfer with exception handling or a context manager is rejected before execution.
+
+The v0.1 parser also enforces bounded source complexity before execution: maximum source size 128 KiB, maximum 10,000 AST nodes, maximum AST depth 64 and maximum 128 declared Nodes. The acyclic Node graph bounds Node transitions; the existing Host action budget bounds Capability calls and Host-started Reconcile reads. These are resource limits for the trusted prototype, not an isolation boundary or proof against hostile Python objects.
+
+AST validation is not a security sandbox. v0.1 executes only trusted, reviewed Skill source. Untrusted or arbitrary LLM-generated Python must not execute in-process; that requires a separately designed OS/process isolation boundary.
+
+## 9. MAS Create acceptance fixture and immutable inputs
+
+### 9.1 Fixture boundary and artifact pins
+
+The fixture is a deterministic authoring/Runtime acceptance case. It does not import or execute the current YAML E2E, modify ca-skills #105, call live MAS HTTP endpoints, or claim real 5GC integration.
+
+The baseline inputs are pinned as follows:
+
+| Source | Immutable identity | Use and qualification |
+|---|---|---|
+| Owner MAS contract package | `env-openamsm` tag `owner-mas-1.6.0`; source commit `989e064cc02d4851d1e334a226bbcfd37524d5a3`; publication digest `sha256:630e8206157344b21fc42cb58dc4322f3c6fc5da4b8ed99fd743f2b8eefa061b`; ZIP SHA256 `a4d5272b8a71ca673293eb837834d588465cb5b6a7e8279da5f4f2a68a99d027` | Published Owner 1.6.0 package; 22 public Capability/Callable pairs; source for Owner mutation contracts, Receipt, proof and Evidence guarantees |
+| Provider catalog snapshot | `ca-client-tools` commit `5ba1f490b2364f0216937b9ab78cc8b0400f506f`; `contracts/provider-bindings/v3/provider-bindings.yaml`, Git blob `59ec5aa56fd1623008f566912e40296460efe55e` | Pinned source snapshot of Provider catalog v3; candidate/private catalog, not a claim that Provider 3.0.0 has been released |
+| NAS Decode output Schema | Same Provider commit; `contracts/provider-bindings/v3/schemas/codec/nas-5gsm-decode-output.schema.json`, Git blob `743c09ca12f4bb6c5024f205fd0f1b266aab914a` | Exact typed Decode output consumed by the fixture |
+| MAS Context query Schema | Same Provider commit; `contracts/provider-bindings/v3/schemas/mas-context-read-query.schema.yaml`, Git blob `de0a742fc9b5d69c206e8d42f72281d1dea9f902` | Exact Context READ query |
+| MAS Context result Schema | Same Provider commit; `contracts/provider-bindings/v3/schemas/mas-context-result.schema.yaml`, Git blob `2f31385c263c97a107d10ad3375c090a5cccfa64` | Exact Context READ output |
+
+The Owner release package digest is the immutable artifact identity. Provider v3 is pinned to a source commit and Git blob identities because the catalog is still a candidate/private source snapshot; the acceptance report must continue to call it a pinned source snapshot, not a released package. The closed/superseded ca-schemas PR #2 is not an input and must not be cited as a published Schema release.
+
+At test setup, the fixture resolves Capability IDs, Callable IDs, Schema refs and Evidence guarantees from these exact pinned sources. It must fail if a pin changes or a required artifact cannot be resolved. Do not silently refresh to `main`, infer fields from a friendly name, or copy an unverified Schema into a second source of truth.
+
+### 9.2 Exact Node and Capability order
+
+The happy-path graph has exactly these 16 Nodes in this order:
+
+| # | Node | Capability call |
+|---:|---|---|
+| 1 | `admit_request` | Predicate only; no Capability call |
+| 2 | `decode_n1` | Provider READ `protocol.nas.5gsm.decode` |
+| 3 | `validate_subscription` | Owner MUTATION `mas.sc.subscription.validate` |
+| 4 | `secondary_auth` | Owner MUTATION `mas.saa.secondary.auth` |
+| 5 | `create_context` | Owner MUTATION `mas.sc.context.create` |
+| 6 | `register_uecm` | Owner MUTATION `mas.sc.uecm.register` |
+| 7 | `create_policy` | Owner MUTATION `mas.pa.sm.policy.create` |
+| 8 | `decide_anchor` | Owner MUTATION `mas.ups.anchor.decide` |
+| 9 | `allocate_address` | Owner MUTATION `mas.iam.address.allocate` |
+| 10 | `update_policy` | Owner MUTATION `mas.pa.sm.policy.update` |
+| 11 | `create_charging` | Owner MUTATION `mas.ca.charging.create` |
+| 12 | `create_user_plane` | Owner MUTATION `mas.upn.up.session.create` |
+| 13 | `signal_access` | Owner MUTATION `mas.ssm.ue.an.signal` |
+| 14 | `activate_forwarding` | Owner MUTATION `mas.upn.up.session.modify` |
+| 15 | `emit_events` | Owner MUTATION `mas.se.establishment-event.record` |
+| 16 | `confirm_context` | Provider READ `openamsm.smf.mas.context.read` |
+
+The exact Provider Callables are `ca-client-tools.codec.nas.5gsm.decode` and `ca-client-tools.openamsm.smf.mas.context.read`. The Owner Capability/Callable pairing is resolved from the pinned Owner package, not reconstructed from this table.
+
+The happy path therefore has exactly 16 Node executions and 15 Capability calls: 13 Owner MUTATION calls and two Provider READ calls. It must finish with 13 verified COMMITTED mutation Receipts, 15 verified Evidence references and the final SM context Goal Predicate PASS. With no Host-started Reconcile reads on the happy path, the fixture's action count is 15.
+
+### 9.3 N1 Decode must materially affect the flow
+
+The Provider's family-level NAS 5GSM Decode READ receives raw N1 through the Host private material/artifact slot. The Procedure does not pass raw N1 as a user-authored argument. The Provider query Schema is intentionally empty; the private `n1_sm` material is Host-supplied.
+
+For the Create request fixture, the Node must consume and validate the following fields from the pinned Decode output Schema:
+
+- `protocol == NAS_5GSM`;
+- `status == SUCCESS` (business Decode status, not Runtime CallStatus);
+- `messageType == PDU_SESSION_ESTABLISHMENT_REQUEST`;
+- `lifecycle == CREATE`;
+- `direction == UE_TO_NETWORK`;
+- `rawLength > 0`;
+- `header.pduSessionIdentity` equals the Invocation's `pduSessionId`;
+- `qualification.complete`, `qualified`, `rawPreserved`, `structuralParse`, `projectionValid`, `reencodeEligible` and `reencodeVerified` are all true;
+- `qualification.extensionRisk` is false;
+- `qualification.consumedBits == qualification.totalBits`;
+- `qualification.ieToDo` is empty;
+- `projection.pduSessionType` matches the canonical encoding of the requested PDU Session Type (the pinned fixture uses IPv4 and its corresponding 5GSM value).
+
+These fields must affect the admission/branch decision before the first Owner mutation. Capturing the Decode result or recording its Evidence without consuming these values is not acceptance.
+
+DNN and S-NSSAI remain sourced from the validated SBI/Invocation input because the UE's PDU Session Establishment Request does not supply those values. Do not fabricate them from NAS Decode output.
+
+A successful Provider READ whose business output says `UNAVAILABLE` remains `CallStatus.OK`; the relevant Predicate interprets the business status. Runtime call status and protocol/business status are never conflated.
+
+### 9.4 Fake Host assertions
+
+The Fake Host must exercise the actual Node Runtime, not bypass it by calling MAS HTTP endpoints. The happy-path assertions are exact:
+
+- Node names and order equal the 16-row sequence above;
+- Capability IDs and order equal the 15-call sequence above;
+- 13 mutation records are COMMITTED and each has the exact matching invocation, call, Owner and Capability Receipt;
+- all 13 Owner commit proofs and all 15 Evidence references are verified;
+- every downstream Owner argument derived from an earlier Node result equals the expected value;
+- N1 Decode qualification and PSI correlation are consumed before the first Owner mutation;
+- final Context READ confirms `masId == SC`, `status == AVAILABLE` and `context.lifecycle == ESTABLISHED`;
+- final Goal Predicate is PASS;
+- no real network dispatch, Owner/Provider process or 5GC E2E is claimed.
+
+Required negative and boundary scenarios:
+
+1. `ctx.next()` transfer: a test-only lowered Node with a sentinel after the transfer proves the sentinel is not executed; source validation separately rejects `try/finally`, `except BaseException` and a suppressing `with` manager.
+2. Result capture executes one Capability call exactly once and exposes the same immutable result to later Nodes.
+3. Reject a missing, extra or wrongly typed Capability argument before Host dispatch.
+4. Reject a field absent from the pinned output Schema.
+5. Reject a binding created only on one branch even when the producer Node dominates the consumer Node.
+6. Reject output-field access unless the path proves `call_status is CallStatus.OK`.
+7. Treat READ business `UNAVAILABLE` as a successful call and let the Predicate decide its business meaning.
+8. Reconcile COMMITTED: accept the exact original operation and Receipt; do not issue a second mutation.
+9. Reconcile NOT_COMMITTED: preserve the Receipt and stop/fail safely; do not automatically retry.
+10. Reconcile still UNKNOWN: return UNRESOLVED and prove that no subsequent mutation is dispatched.
+11. Missing, mismatched or unavailable proof remains UNKNOWN, not a guessed failure or commit.
+12. DENIED is pre-dispatch and safe-stopped.
+13. Replay creates zero additional mutations.
+14. Reject multiple entries, unreachable Nodes, missing targets, cycles, fall-through, duplicate bindings, invalid Predicate refs and invalid Schema references.
+
+## 10. Implementation and review sequence
+
+After the design API is accepted, implement in small independently reviewable increments:
+
+1. **Node registration and graph assembly:** parse the closed module grammar, resolve Nodes, infer the unique entry and reject invalid graphs.
+2. **Control-transfer lowering:** lower `ctx.next` and terminal calls to private return tokens; add the negative syntax and immediate-transfer tests before any Capability integration.
+3. **Capability invocation:** implement `ctx.use` over the existing Host-governed READ/Observation and MUTATION/Operation paths.
+4. **AST result capture:** add exactly-once assignment capture and output Schema validation.
+5. **Cross-Node namespace and dataflow:** implement read-only Node result namespaces, binding-level dominance and status-sensitive availability.
+6. **Predicate registry:** resolve canonical Predicate references and derive verified Evidence bindings without a handwritten evidence map.
+7. **Fake Host MAS Create:** run the pinned 16-Node / 15-call acceptance fixture and all required negative paths.
+8. **Independent implementation review:** compare implementation against this design.
+9. **Independent integration review:** separately verify preservation of Host, Receipt, Evidence, action-budget, replay, Reconcile and Goal-success semantics.
+
+Do not begin Runtime implementation until the design blockers are reviewed. Do not combine all stages into one large PR. No merge, Ready transition, release or Tag is authorized by this document.
+
+## 11. Non-goals
+
+- No YAML compatibility layer, migration or YAML E2E integration.
+- No modification to ca-skills #105.
+- No MAS-specific business logic in Runtime core.
+- No Decision Model, Capability Plan or Procedure generator.
+- No automatic retry of unknown or proven NOT_COMMITTED mutations.
 - No rollback fiction for already committed effects.
-- No second source of truth for Schemas, Capability contracts, Predicates, or graph definitions.
+- No second source of truth for Schemas, Capability contracts, Predicate contracts or graph definitions.
+- No unrestricted Python execution and no claim that AST validation is a security sandbox.
+- No dependency on the closed ca-schemas PR #2 or any unreleased Schema package.
 
-## 10. Open design questions for review
+## 12. v0.1 decisions closed by this proposal
 
-1. Should the public terminal API use `ctx.unknown()` or a name aligned exactly to the existing Runtime state enum?
-2. Should result references be exposed directly as `node.result.field`, or through a read-only `node.outputs.result.field` namespace? This proposal recommends direct references to avoid a redundant wrapper.
-3. Which expression forms are allowed in branch conditions? v0.1 should start with literals, names, attribute reads, comparisons, boolean operators, and membership tests; calls and comprehensions should be rejected unless explicitly approved.
-4. Are bounded loops required by any real deterministic Procedure? If not, reject cycles in v0.1.
-5. Should `ctx.precondition/postcondition` return a Verdict object with named properties, rather than string enums? This proposal recommends named properties to avoid stringly typed branching.
+| Question | v0.1 decision |
+|---|---|
+| Entry declaration | Infer the unique zero-in-degree Node; no `entry=True` |
+| Procedure decorator | Not used in Node-mode v0.1 |
+| Check decorator | Not used; use canonical Predicate references |
+| Result binding | Infer from one simple `name = ctx.use(...)` assignment |
+| Cross-Node namespace | Direct `node_name.binding.field`, read-only and Run-scoped |
+| `ctx.next` implementation | AST-lowered private return token; no exception signal |
+| Exception/context-manager syntax | Rejected |
+| Call and business status | Distinct existing enums; compare canonical members |
+| Predicate evaluator | Bound canonical Predicate registry; no ad-hoc Procedure evaluator |
+| UNKNOWN and Reconcile | Host owns exact-operation Reconcile; no Skill retry |
+| Branch syntax | `if / elif / else` with a closed expression allowlist |
+| Loops and cycles | Rejected in v0.1 |
+| Schema source | Canonical pinned Capability/Predicate contracts only |
+| Security | Trusted Skill source only; AST validation is not sandboxing |
 
-These questions must be resolved before the implementation API is frozen.
+There are no remaining author-API choice questions in this proposal. Any later change to these decisions requires a new design review before implementation changes.
