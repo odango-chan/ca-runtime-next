@@ -44,15 +44,19 @@ SC_CREATE = Capability(OWNER, "mas.sc.context.create", "SC.CREATE_SM_CONTEXT", T
 SC_REGISTER = Capability(OWNER, "mas.sc.uecm.register", "SC.REGISTER_UECM", True)
 PA_CREATE = Capability(OWNER, "mas.pa.sm.policy.create", "PA.CREATE_SM_POLICY", True)
 UPS_DECIDE = Capability(OWNER, "mas.ups.anchor.decide", "UPS.DECIDE_ANCHOR", True)
-IAM_ALLOCATE = Capability(OWNER, "mas.iam.address.allocate", "IAM.ALLOCATE_ADDRESS", True)
+IAM_ALLOCATE = Capability(
+    OWNER, "mas.iam.address.allocate", "IAM.ALLOCATE_ADDRESS", True
+)
 PA_UPDATE = Capability(OWNER, "mas.pa.sm.policy.update", "PA.UPDATE_SM_POLICY", True)
 CA_CHARGING = Capability(OWNER, "mas.ca.charging.create", "CA.CREATE_CHARGING", True)
-UPN_CREATE = Capability(OWNER, "mas.upn.up.session.create", "UPN.CREATE_UP_SESSION", True)
-SSM_SIGNAL = Capability(OWNER, "mas.ssm.ue.an.signal", "SSM.SIGNAL_UE_AN", True)
-UPN_MODIFY = Capability(OWNER, "mas.upn.up.session.modify", "UPN.MODIFY_UP_SESSION", True)
-SE_EMIT = Capability(
-    OWNER, "mas.se.establishment-event.record", "SE.EMIT_EVENTS", True
+UPN_CREATE = Capability(
+    OWNER, "mas.upn.up.session.create", "UPN.CREATE_UP_SESSION", True
 )
+SSM_SIGNAL = Capability(OWNER, "mas.ssm.ue.an.signal", "SSM.SIGNAL_UE_AN", True)
+UPN_MODIFY = Capability(
+    OWNER, "mas.upn.up.session.modify", "UPN.MODIFY_UP_SESSION", True
+)
+SE_EMIT = Capability(OWNER, "mas.se.establishment-event.record", "SE.EMIT_EVENTS", True)
 
 CAPABILITIES = (
     NAS_DECODE,
@@ -644,8 +648,7 @@ def test_mas_create_runs_all_sixteen_nodes_with_real_contract_field_names():
     assert report.actions_used == 15
     assert len(report.outcome.mutations) == 13
     assert all(
-        mutation.state is CommitState.COMMITTED
-        and mutation.receipt is not None
+        mutation.state is CommitState.COMMITTED and mutation.receipt is not None
         for mutation in report.outcome.mutations
     )
     assert len(host.verified_evidence) == 15
@@ -658,15 +661,11 @@ def test_mas_create_runs_all_sixteen_nodes_with_real_contract_field_names():
     assert calls[SC_REGISTER.callable_id]["arguments"]["sessionKeys"] == (
         "session-keys"
     )
-    assert calls[PA_CREATE.callable_id]["arguments"]["sessionKeys"] == (
-        "session-keys"
-    )
+    assert calls[PA_CREATE.callable_id]["arguments"]["sessionKeys"] == ("session-keys")
     assert calls[IAM_ALLOCATE.callable_id]["arguments"]["upAnchorReady"] == (
         "up-anchor"
     )
-    assert calls[PA_UPDATE.callable_id]["arguments"]["ueAddrAllocated"] == (
-        "10.0.0.1"
-    )
+    assert calls[PA_UPDATE.callable_id]["arguments"]["ueAddrAllocated"] == ("10.0.0.1")
     assert calls[PA_UPDATE.callable_id]["arguments"]["policyAssociationId"] == (
         "policy-1"
     )
@@ -675,9 +674,7 @@ def test_mas_create_runs_all_sixteen_nodes_with_real_contract_field_names():
     )
     assert calls[SSM_SIGNAL.callable_id]["arguments"]["n4Seid"] == "n4-1"
     assert calls[UPN_MODIFY.callable_id]["arguments"]["anTunnelTeid"] == "teid-1"
-    assert calls[SE_EMIT.callable_id]["arguments"]["sessionKeys"] == (
-        "session-keys"
-    )
+    assert calls[SE_EMIT.callable_id]["arguments"]["sessionKeys"] == ("session-keys")
     assert calls[CONTEXT_READ.callable_id]["arguments"] == {
         "supi": request.supi,
         "pduSessionId": request.pduSessionId,
