@@ -469,7 +469,7 @@ The baseline inputs are pinned as follows:
 
 | Source | Immutable identity | Use and qualification |
 |---|---|---|
-| Owner MAS contract package | `env-openamsm` tag `owner-mas-1.6.0`; source commit `989e064cc02d4851d1e334a226bbcfd37524d5a3`; publication digest `sha256:630e8206157344b21fc42cb58dc4322f3c6fc5da4b8ed99fd743f2b8eefa061b`; ZIP SHA256 `a4d5272b8a71ca673293eb837834d588465cb5b6a7e8279da5f4f2a68a99d027` | Published Owner 1.6.0 package; 22 public Capability/Callable pairs; source for Owner mutation contracts, Receipt, proof and Evidence guarantees |
+| Owner MAS contract package | `env-openamsm` tag `owner-mas-1.6.0`; source commit `989e064cc02d4851d1e334a226bbcfd37524d5a3`; publication digest `sha256:630e8206157344b21fc42cb58dc4322f3c6fc5da4b8ed99fd743f2b8eefa061b`; ZIP SHA256 `a4d5272b8a71ca673293eb837834d588465cb5b6a7e8279da5f4f2a68a99d027`; `contracts/mas/v1_6_0/capability-contracts.yaml` Git blob `0eed9565c0de77f2b99bac1ff2940c7a72aa43a6` | Published Owner 1.6.0 package; 22 public Capability/Callable pairs; the pinned CapabilityContracts file is the exact source for the 13 Owner IDs and Callable mapping, Receipt, proof and Evidence guarantees |
 | Provider catalog snapshot | `ca-client-tools` commit `5ba1f490b2364f0216937b9ab78cc8b0400f506f`; `contracts/provider-bindings/v3/provider-bindings.yaml`, Git blob `59ec5aa56fd1623008f566912e40296460efe55e` | Pinned source snapshot of Provider catalog v3; candidate/private catalog, not a claim that Provider 3.0.0 has been released |
 | NAS Decode output Schema | Same Provider commit; `contracts/provider-bindings/v3/schemas/codec/nas-5gsm-decode-output.schema.json`, Git blob `743c09ca12f4bb6c5024f205fd0f1b266aab914a` | Exact typed Decode output consumed by the fixture |
 | MAS Context query Schema | Same Provider commit; `contracts/provider-bindings/v3/schemas/mas-context-read-query.schema.yaml`, Git blob `de0a742fc9b5d69c206e8d42f72281d1dea9f902` | Exact Context READ query |
@@ -483,28 +483,28 @@ At test setup, the fixture resolves Capability IDs, Callable IDs, Schema refs an
 
 ### 9.2 Exact Node and Capability order
 
-The happy-path graph has exactly these 16 Nodes in this order:
+The happy-path graph has exactly these 16 Nodes in this order. Capability IDs and Callable IDs are resolved from the pinned Owner package and Provider catalog above.
 
-| # | Node | Capability call |
-|---:|---|---|
-| 1 | `admit_request` | Predicate only; no Capability call |
-| 2 | `decode_n1` | Provider READ `protocol.nas.5gsm.decode` |
-| 3 | `validate_subscription` | Owner MUTATION `mas.sc.subscription.validate` |
-| 4 | `secondary_auth` | Owner MUTATION `mas.saa.secondary.auth` |
-| 5 | `create_context` | Owner MUTATION `mas.sc.context.create` |
-| 6 | `register_uecm` | Owner MUTATION `mas.sc.uecm.register` |
-| 7 | `create_policy` | Owner MUTATION `mas.pa.sm.policy.create` |
-| 8 | `decide_anchor` | Owner MUTATION `mas.ups.anchor.decide` |
-| 9 | `allocate_address` | Owner MUTATION `mas.iam.address.allocate` |
-| 10 | `update_policy` | Owner MUTATION `mas.pa.sm.policy.update` |
-| 11 | `create_charging` | Owner MUTATION `mas.ca.charging.create` |
-| 12 | `create_user_plane` | Owner MUTATION `mas.upn.up.session.create` |
-| 13 | `signal_access` | Owner MUTATION `mas.ssm.ue.an.signal` |
-| 14 | `activate_forwarding` | Owner MUTATION `mas.upn.up.session.modify` |
-| 15 | `emit_events` | Owner MUTATION `mas.se.establishment-event.record` |
-| 16 | `confirm_context` | Provider READ `openamsm.smf.mas.context.read` |
+| # | Node | Effect | Capability ID | Callable ID |
+|---:|---|---|---|---|
+| 1 | `admit_request` | Predicate | — | — |
+| 2 | `decode_n1` | Provider READ | `protocol.nas.5gsm.decode` | `ca-client-tools.codec.nas.5gsm.decode` |
+| 3 | `validate_subscription` | Owner MUTATION | `mas.sc.subscription.validate` | `SC.VALIDATE_SUBSCRIPTION` |
+| 4 | `secondary_auth` | Owner MUTATION | `mas.saa.secondary.auth` | `SAA.SECONDARY_AUTH` |
+| 5 | `create_context` | Owner MUTATION | `mas.sc.context.create` | `SC.CREATE_SM_CONTEXT` |
+| 6 | `register_uecm` | Owner MUTATION | `mas.sc.uecm.register` | `SC.REGISTER_UECM` |
+| 7 | `create_policy` | Owner MUTATION | `mas.pa.sm.policy.create` | `PA.CREATE_SM_POLICY` |
+| 8 | `decide_anchor` | Owner MUTATION | `mas.ups.anchor.decide` | `UPS.DECIDE_ANCHOR` |
+| 9 | `allocate_address` | Owner MUTATION | `mas.iam.address.allocate` | `IAM.ALLOCATE_ADDRESS` |
+| 10 | `update_policy` | Owner MUTATION | `mas.pa.sm.policy.update` | `PA.UPDATE_SM_POLICY` |
+| 11 | `create_charging` | Owner MUTATION | `mas.ca.charging.create` | `CA.CREATE_CHARGING` |
+| 12 | `create_user_plane` | Owner MUTATION | `mas.upn.up.session.create` | `UPN.CREATE_UP_SESSION` |
+| 13 | `signal_access` | Owner MUTATION | `mas.ssm.ue.an.signal` | `SSM.SIGNAL_UE_AN` |
+| 14 | `activate_forwarding` | Owner MUTATION | `mas.upn.up.session.modify` | `UPN.MODIFY_UP_SESSION` |
+| 15 | `emit_events` | Owner MUTATION | `mas.se.establishment-event.record` | `SE.EMIT_EVENTS` |
+| 16 | `confirm_context` | Provider READ | `openamsm.smf.mas.context.read` | `ca-client-tools.openamsm.smf.mas.context.read` |
 
-The exact Provider Callables are `ca-client-tools.codec.nas.5gsm.decode` and `ca-client-tools.openamsm.smf.mas.context.read`. The Owner Capability/Callable pairing is resolved from the pinned Owner package, not reconstructed from this table.
+The Owner Capability IDs and Callable IDs above are checked against the pinned Owner 1.6.0 CapabilityContracts file, not the older v1alpha4 declaration. In particular, the 1.6.0 public event Capability is `mas.se.establishment-event.record` bound to `SE.EMIT_EVENTS`; do not substitute the historical `mas.se.events.emit` identifier.
 
 The happy path therefore has exactly 16 Node executions and 15 Capability calls: 13 Owner MUTATION calls and two Provider READ calls. It must finish with 13 verified COMMITTED mutation Receipts, 15 verified Evidence references and the final SM context Goal Predicate PASS. With no Host-started Reconcile reads on the happy path, the fixture's action count is 15.
 
