@@ -1,4 +1,4 @@
-"""Python Skill authoring API for the bound-Procedure prototype."""
+"""Public authoring and execution API for the Python Skill Runtime."""
 
 from .model import (
     CallResult,
@@ -17,7 +17,8 @@ from .model import (
     Subject,
     Verdict,
 )
-from .runtime import check, node, procedure, run_procedure
+from .nodes import NodeRef, UseResult, node, run_nodes
+from .runtime import check, procedure, run_procedure
 
 __all__ = [
     "CallResult",
@@ -30,13 +31,16 @@ __all__ = [
     "HostResult",
     "Invocation",
     "MutationRecord",
+    "NodeRef",
     "Receipt",
     "RunStatus",
     "SkillContract",
     "Subject",
+    "UseResult",
     "Verdict",
     "check",
     "node",
     "procedure",
+    "run_nodes",
     "run_procedure",
 ]
