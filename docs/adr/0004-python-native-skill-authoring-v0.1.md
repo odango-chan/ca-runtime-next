@@ -20,7 +20,7 @@ For the future v0.1 Node-mode authoring API:
 
 1. Use top-level `@node` functions. Infer exactly one entry from the validated graph's unique zero-in-degree Node. Do not use `@node(entry=True)`.
 2. Use `ctx.use(C.CAPABILITY, **keyword_arguments)` for both READ and MUTATION. Capture a result from one simple assignment through an AST transformation; no explicit `bind=` argument.
-3. Use canonical `PredicateRef` values from a bound Predicate registry. Do not expose `@check` or arbitrary Procedure-local predicate evaluators. Retain the existing `CallStatus`, `CommitState`, `Verdict` and `RunStatus` enum names and values.
+3. Use canonical `PredicateRef` values from a bound Predicate registry. Define `PredicateContract`, `PredicateEvidenceSlot`, `PredicateRegistry` and the separate Node-mode `NodeSkillContract`; do not expose `@check` or arbitrary Procedure-local predicate evaluators. Retain the existing `CallStatus`, `CommitState`, `Verdict` and `RunStatus` enum names and values.
 4. Use ordinary `if / elif / else` and statically declared `ctx.next(node_name)` targets.
 5. Lower `ctx.next()` and terminal calls to private return tokens from the current Node. Do not implement transfer with a `BaseException` signal. Reject `try`, `except`, `finally`, `with`, async, arbitrary helper calls and all syntax that can intercept or override the transfer.
 6. Capture outputs in a Run-scoped, read-only Node namespace. Prove binding-level dominance for the exact assignment site, not only producer-Node dominance. Require `call_status is CallStatus.OK` before business output fields are read.
