@@ -2,6 +2,8 @@
 
 import sys
 
+import pytest
+
 from ca_runtime import (
     CallStatus,
     Capability,
@@ -180,6 +182,8 @@ def test_node_transfer_is_immediate_and_outputs_are_run_scoped():
     assert after_terminal == []
     assert len(host.calls) == 1
     assert host.calls[0][0] is READ
+    with pytest.raises(AttributeError, match="only available during a Run"):
+        _ = start.decoded
 
 
 def test_unknown_read_transfers_to_unresolved_without_running_success_node():
