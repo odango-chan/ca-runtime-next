@@ -538,12 +538,12 @@ The baseline inputs are pinned as follows:
 
 The Owner release package digest is the immutable artifact identity. Provider v3 is pinned to a source commit and Git blob identities because the catalog is still a candidate/private source snapshot; the acceptance report must continue to call it a pinned source snapshot, not a released package. The closed/superseded ca-schemas PR #2 is not an input and must not be cited as a published Schema release.
 
-The MAS Create Fake Host uses a deliberately small, test-only binding and Predicate registry. These are acceptance-fixture contracts, not claims that Provider v3 publishes CA Capability IDs or Evidence guarantees.
+The MAS Create Fake Host uses a deliberately small, test-only binding and Predicate registry. These are acceptance-fixture contracts, not claims that Provider v3 publishes CA Capability IDs or Evidence guarantees. These two Provider Capability IDs and Evidence guarantees are Host-side test bindings; Provider v3 publishes the backend Callable bindings and artifact slots, not a CapabilityContracts grant. The fixture must not describe these mappings as a published Provider Capability package.
 
 | Fixture contract | Exact identity and behavior |
 |---|---|
-| Provider NAS Decode Capability binding | `protocol.nas.5gsm.decode` → `ca-client-tools.codec.nas.5gsm.decode`, effect READ; fixture Host guarantee `nas.5gsm.decode-qualified` |
-| Provider MAS Context READ binding | `openamsm.smf.mas.context.read` → `ca-client-tools.openamsm.smf.mas.context.read`, effect READ; fixture Host guarantee `mas.context-read` |
+| Provider NAS Decode fixture Capability binding | Owner/provider ID `ca-client-tools.sbi`; fixture Capability ID `protocol.nas.5gsm.decode` → pinned Callable `ca-client-tools.codec.nas.5gsm.decode`, effect READ; fixture Host guarantee `nas.5gsm.decode-qualified` |
+| Provider MAS Context READ fixture Capability binding | Owner/provider ID `ca-client-tools.sbi`; fixture Capability ID `openamsm.smf.mas.context.read` → pinned Callable `ca-client-tools.openamsm.smf.mas.context.read`, effect READ; fixture Host guarantee `mas.context-read` |
 | `P.MAS_CREATE_REQUEST_ADMITTED` | Predicate ID `test.mas.pdu-session.create.request-admitted`; PRECONDITION; no Evidence slots; validates the fixture request Schema (SUPI, PSI, DNN, S-NSSAI and PDU Session Type) |
 | `P.NAS_5GSM_CREATE_REQUEST_QUALIFIED` | Predicate ID `test.mas.nas-5gsm.create-request-qualified`; POSTCONDITION; Evidence slot `decoded` from the NAS Decode Capability with guarantee `nas.5gsm.decode-qualified`; bindings Schema references the pinned CreateRequest and NAS Decode output Schemas |
 | `P.MAS_SM_CONTEXT_ESTABLISHED` | Predicate ID `test.mas.sm-context.established`; POSTCONDITION and the sole Goal Predicate; Evidence slot `context` from the MAS Context READ Capability with guarantee `mas.context-read`; bindings Schema references the pinned Provider result Schema plus a fixture-only SC-context projection Schema |
