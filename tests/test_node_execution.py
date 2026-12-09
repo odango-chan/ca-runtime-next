@@ -19,6 +19,7 @@ from ca_runtime import (
     node,
     run_nodes,
 )
+from ca_runtime.nodes import _discover_nodes
 
 READ = Capability("test.owner", "test.read", "TEST.READ", mutation=False)
 MUTATE = Capability("test.owner", "test.mutate", "TEST.MUTATE", mutation=True)
@@ -146,6 +147,24 @@ def execute(host, request="read"):
     )
 
 
+def test_module_discovery_registers_every_module_node():
+    entry, allowed = _discover_nodes(sys.modules[__name__])
+
+    assert entry is start
+    assert {item.name for item in allowed} == {
+        "start",
+        "verify",
+        "mutate_node",
+        "unresolved",
+        "failed",
+        "safe_stopped",
+        "returns_without_transfer",
+    }
+    assert unresolved in allowed
+    assert failed in allowed
+    assert safe_stopped in allowed
+
+
 def test_node_transfer_is_immediate_and_outputs_are_run_scoped():
     after_transfer.clear()
     after_terminal.clear()
@@ -175,6 +194,7 @@ def test_unknown_read_transfers_to_unresolved_without_running_success_node():
 
     assert report.outcome.status is RunStatus.UNRESOLVED
     assert report.outcome.reason == "READ_TIMEOUT"
+    assert report.nodes[0].status == "TRANSFERRED"
     assert [record.name for record in report.nodes] == ["start", "unresolved"]
     assert len(host.calls) == 1
 
@@ -192,6 +212,7 @@ def test_denied_read_transfers_to_safe_stop_and_refunds_pre_dispatch_action():
 
     assert report.outcome.status is RunStatus.SAFE_STOPPED
     assert report.outcome.reason == "AUTH_DENIED"
+    assert report.nodes[0].status == "TRANSFERRED"
     assert [record.name for record in report.nodes] == ["start", "safe_stopped"]
     assert report.actions_used == 0
 
@@ -209,6 +230,7 @@ def test_failed_read_transfers_to_failed_terminal():
 
     assert report.outcome.status is RunStatus.FAILED
     assert report.outcome.reason == "PROVIDER_FAILED"
+    assert report.nodes[0].status == "TRANSFERRED"
     assert [record.name for record in report.nodes] == ["start", "failed"]
     assert report.actions_used == 1
 
