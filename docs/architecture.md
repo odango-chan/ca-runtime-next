@@ -6,6 +6,8 @@
 
 This document records the Runtime boundary and the current prototype API. Tests establish only the behavior they exercise; no production integration or security isolation is implied.
 
+**Status note (2026-12-09):** this baseline describes the current `run_procedure` prototype and its tests. The proposed v0.1 Node-mode design in PR #16 / ADR 0004 (still OPEN / Draft, not accepted) would add a source load/parse/validate/lower/register pipeline and a Node authoring surface for a future independent implementation slice. That proposal does not change the current code path, `main`, ADR 0001 or the guarantees described below. If the amendment is accepted, the shared-kernel section below is the intended internal integration point; until then this document remains the current baseline.
+
 ## 1. Design goals
 
 - Use ordinary Python syntax for Procedure authoring and execution.
@@ -121,6 +123,18 @@ class HostPort(Protocol):
 
 `Authorization` is an opaque Host-issued grant bound to the Invocation, Capability and validated arguments for one call. A denied request is recorded as `DENIED` without dispatch; the Host result marks this as pre-dispatch so Runtime does not consume a Skill action. Host consumes the grant, enforces the Mutation guard and effective action budget, validates Provider results, and checks Receipt/Evidence binding before exposing a result. Host-owned Reconcile READs consume the same effective budget and are tracked in the Host ledger. The authoring API does not expose HostPort to Skill code. All governed reads and mutations use this route. Any external side effect initiated by Skill code must be represented by a declared Capability and invoked through HostPort. Runtime exposes no direct network, filesystem or subprocess API, but the current Python process is not sandboxed; this is an authoring constraint, not an enforced security boundary. Runtime counts Skill-originated dispatches; Host remains authoritative for the total including internal Reconcile actions.
 
+### 3.1 Shared execution kernel (v0.1 design target)
+
+The proposed v0.1 design requires the governed state machine to be extracted from `ExecutionContext` into one private internal kernel used by both author adapters. This subsection records the intended integration point; it does not claim the extraction exists on `main`.
+
+- **Kernel-owned state:** action budget ledger for Skill-originated dispatches, call sequence and call records, revision/Observation epoch, latest successful Observation, mutation records and prior mutation, Goal passes and the blocker. The blocker priority and terminal mapping are exactly the current behavior.
+- **Kernel-owned operations:** Capability dispatch, HostResult/mutation proof validation, Receipt structural binding and Commit Proof derivation, Evidence verification, Predicate result ingestion, Goal gate and terminal outcome.
+- **Adapter-owned surface:** `ExecutionContext` keeps the legacy `observe`/`operation`/`precondition`/`postcondition` API and `SkillContract`; the Node adapter exposes `ctx.use`/`ctx.precondition`/`ctx.postcondition`/`ctx.next` and `NodeSkillContract`. Adapters may translate types and views; they must not reimplement the governed operations.
+- **Host-owned boundary:** authorization, actual dispatch, Owner proof, Receipt creation, Reconcile and the authoritative budget ledger including internal Reconcile reads remain unchanged.
+- **Conformance:** the extraction is accepted only when the existing `run_procedure` tests still pass and a legacy-vs-Node conformance test proves the same call/dispatch/commit/blocker/action/terminal sequence for an equivalent scenario. The full design is in `docs/design/python-native-skill-authoring-v0.1.md` Section 9.
+
+Until ADR 0004 is accepted, this subsection is a design target only.
+
 ## 4. Four execution stages
 
 | Context method | Return | Runtime behavior |
@@ -203,7 +217,7 @@ Do not proactively implement:
 - generalized retry/compensation orchestration;
 - abstractions without a current Demo use case;
 - Skill Studio;
-- a custom Compiler, AST frontend, or static Graph IR;
+- a custom Compiler, AST frontend, or static Graph IR in the current baseline. The proposed ADR 0004 v0.1 design would add a validated source AST pipeline to a future independent implementation slice if accepted; it is not part of the current prototype and does not change this baseline;
 - a LangGraph dependency;
 - YAML Procedure support or CA-SL YAML migration/compatibility.
 
@@ -219,4 +233,5 @@ Trusted Skill entry modules and their imports must be side-effect-free at load t
 - The Python prototype uses dynamic, observed control flow. It is not equivalent to the CA-SL 1.6.0 static DAG, its explicit routes or its static validation guarantees. Selection also differs in Host schema registration and the handling of zero or multiple matches.
 - No YAML compatibility layer is in scope.
 - `ca-runtime-next` is an independent prototype repository for now.
+- The v0.1 Node-mode design in PR #16 / ADR 0004 is a documentation candidate only. It does not change this baseline, the current `run_procedure` API, or any YAML E2E obligation until it is independently accepted and separately implemented.
 - After the design and a runnable vertical slice are validated, its stable decisions can be incorporated into `ca-agent-next`, the central CA design/governance/integration repository. This future integration is not part of the current prototype baseline.
