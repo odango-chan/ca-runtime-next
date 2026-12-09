@@ -591,16 +591,17 @@ For the Create request fixture, the Node must consume and validate the following
 
 - `protocol == NAS_5GSM`;
 - `status == SUCCESS` (business Decode status, not Runtime CallStatus);
-- `messageType == PDU_SESSION_ESTABLISHMENT_REQUEST`;
+- `messageType == PDU_SESSION_ESTABLISHMENT_REQUEST` and `messageTypeCode == 193` (`0xC1`);
 - `lifecycle == CREATE`;
 - `direction == UE_TO_NETWORK`;
 - `rawLength > 0`;
+- `header.extendedProtocolDiscriminator == 46` (`0x2E`);
 - `header.pduSessionIdentity` equals the Invocation's `pduSessionId`;
 - `qualification.complete`, `qualified`, `rawPreserved`, `structuralParse`, `projectionValid`, `reencodeEligible` and `reencodeVerified` are all true;
 - `qualification.extensionRisk` is false;
 - `qualification.consumedBits == qualification.totalBits`;
 - `qualification.ieToDo` is empty;
-- `projection.pduSessionType` matches the canonical encoding of the requested PDU Session Type (the pinned fixture uses IPv4 and its corresponding 5GSM value).
+- `projection.pduSessionType` matches the canonical encoding of the requested PDU Session Type (the pinned fixture uses IPv4, encoded as 5GSM value `1`).
 
 These fields are consumed by `P.NAS_5GSM_CREATE_REQUEST_QUALIFIED` before the first Owner mutation. The Node must call this Predicate with both `request=ctx.input` and `decoded=decoded`, then route PASS / FAIL / UNKNOWN distinctly. Capturing the Decode result or recording its Evidence without evaluating these values is not acceptance.
 
