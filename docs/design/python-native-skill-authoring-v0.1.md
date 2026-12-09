@@ -257,27 +257,27 @@ C resolves to the exact canonical Capability references bound in the Skill contr
 
 ### 3.3 Predicate contract, registry and evidence binding
 
-§PredicateRef§ is a typed immutable identifier, not an executable function supplied by arbitrary Procedure source. P resolves names to these references.
+`PredicateRef` is a typed immutable identifier, not an executable function supplied by arbitrary Procedure source. P resolves names to these references.
 
 The Node-mode contract types are fixed for v0.1:
 
 | Type | Required members | Rule |
 |---|---|---|
-| §PredicateEvidenceSlot§ | §name§, canonical §capability§, §guarantee§ | Names one required Evidence input and its exact producing Capability/guarantee |
-| §PredicateContract§ | §ref§, §phase§, §bindings_schema§, §evidence_slots§, §evaluator§ | Immutable definition of one canonical Predicate |
-| §PredicateRegistry§ | §resolve(ref: PredicateRef) -> PredicateContract§ | Immutable registry; rejects unknown or duplicate references |
-| §NodeSkillContract§ | §event_type§, §request_schema§, §capabilities§, §predicate_registry§, §goal_predicates§, §max_actions§ | Contract bound to the new Node-mode API |
-| §PredicateEvaluator§ | §(validated_bindings: Mapping[str, object]) -> Verdict§ | Trusted pure evaluator supplied by the bound contract package, not by Procedure source |
+| `PredicateEvidenceSlot` | `name`, canonical `capability`, `guarantee` | Names one required Evidence input and its exact producing Capability/guarantee |
+| `PredicateContract` | `ref`, `phase`, `bindings_schema`, `evidence_slots`, `evaluator` | Immutable definition of one canonical Predicate |
+| `PredicateRegistry` | `resolve(ref: PredicateRef) -> PredicateContract` | Immutable registry; rejects unknown or duplicate references |
+| `NodeSkillContract` | `event_type`, `request_schema`, `capabilities`, `predicate_registry`, `goal_predicates`, `max_actions` | Contract bound to the new Node-mode API |
+| `PredicateEvaluator` | `(validated_bindings: Mapping[str, object]) -> Verdict` | Trusted pure evaluator supplied by the bound contract package, not by Procedure source |
 
-§PredicateContract.phase§ is exactly §PRECONDITION§ or §POSTCONDITION§. A PRECONDITION has no Evidence slots and validates its named bindings against its canonical bindings Schema. A POSTCONDITION declares every required Evidence slot and validates the supplied names/types against its canonical bindings Schema.
+`PredicateContract.phase` is exactly `PRECONDITION` or `POSTCONDITION`. A PRECONDITION has no Evidence slots and validates its named bindings against its canonical bindings Schema. A POSTCONDITION declares every required Evidence slot and validates the supplied names/types against its canonical bindings Schema. A Predicate bindings Schema may refine a deliberately generic nested object from a Capability output without replacing that Capability's published output Schema. Such refinement must itself resolve through a canonical SchemaRef or an explicitly pinned fixture-only Predicate Schema; absent that refinement, nested properties are not statically readable.
 
-For §ctx.precondition(predicate, **bindings)§, the reference must resolve to a PRECONDITION contract. Runtime validates the named input bindings and invokes the trusted pure evaluator. It does not manufacture Evidence.
+For `ctx.precondition(predicate, **bindings)`, the reference must resolve to a PRECONDITION contract. Runtime validates the named input bindings and invokes the trusted pure evaluator. It does not manufacture Evidence.
 
-For §ctx.postcondition(predicate, **bindings)§, the reference must resolve to a POSTCONDITION contract. Every required Evidence slot must be supplied exactly once by a named §UseResult§ binding; extra or missing bindings are rejected. Each UseResult must be from the exact canonical Capability named by that slot, have §call_status is CallStatus.OK§, carry the required guarantee, and pass HostPort Evidence provenance/freshness verification. Runtime derives the Evidence binding and validated value map from those results before invoking the evaluator. Skill authors do not pass a handwritten §evidence={...}§ map or guarantee identifier.
+For `ctx.postcondition(predicate, **bindings)`, the reference must resolve to a POSTCONDITION contract. Every required Evidence slot must be supplied exactly once by a named `UseResult` binding; extra or missing bindings are rejected. Each UseResult must be from the exact canonical Capability named by that slot, have `call_status is CallStatus.OK`, carry the required guarantee, and pass HostPort Evidence provenance/freshness verification. Runtime derives the Evidence binding and validated value map from those results before invoking the evaluator. Skill authors do not pass a handwritten `evidence={...}` map or guarantee identifier.
 
-§NodeSkillContract.goal_predicates§ is a tuple of unique §PredicateRef§ values. Every listed reference must resolve to a POSTCONDITION contract. §ctx.succeed()§ is accepted only when every declared Goal Predicate has a current PASS in the latest valid Observation epoch and all existing Runtime success gates pass. An Operation or a later Observation invalidates stale Goal PASS exactly as the current Runtime contract requires.
+`NodeSkillContract.goal_predicates` is a tuple of unique `PredicateRef` values. Every listed reference must resolve to a POSTCONDITION contract. `ctx.succeed()` is accepted only when every declared Goal Predicate has a current PASS in the latest valid Observation epoch and all existing Runtime success gates pass. An Operation or a later Observation invalidates stale Goal PASS exactly as the current Runtime contract requires.
 
-The new Node-mode API uses §NodeSkillContract§, not the existing prototype's §SkillContract.goal_checks§. The existing §run_procedure§ prototype and its contract are not migrated or removed by this design-only PR; there is no adapter between the two contract types and no §@check§ authoring surface in Node-mode v0.1. This keeps the competing prototype's implementation isolated without leaving the new API ambiguous.
+The new Node-mode API uses `NodeSkillContract`, not the existing prototype's `SkillContract.goal_checks`. The existing `run_procedure` prototype and its contract are not migrated or removed by this design-only PR; there is no adapter between the two contract types and no `@check` authoring surface in Node-mode v0.1. This keeps the competing prototype's implementation isolated without leaving the new API ambiguous.
 
 ### 3.4 Runtime binding entrypoint
 
@@ -294,7 +294,7 @@ run_nodes(
 ) -> RunResult
 ~~~
 
-§contract.capabilities§ and §installed_capabilities§ must contain the exact same canonical Capability object references for every Skill-facing Capability. The Host-selected PredicateRegistry is immutable for the Run and resolves every P reference. The module is validated before the first Node is invoked.
+`contract.capabilities` and `installed_capabilities` must contain the exact same canonical Capability object references for every Skill-facing Capability. The Host-selected PredicateRegistry is immutable for the Run and resolves every P reference. The module is validated before the first Node is invoked.
 
 ## 4. Node discovery and control-flow semantics
 
@@ -389,7 +389,7 @@ For every local or cross-Node reference:
 3. Prove that the assignment site dominates the read: every path from the entry to that read executes that exact assignment first.
 4. At every branch join, all incoming paths must carry the same available binding definition. A binding created on only one side of a branch is unavailable after the join.
 5. Reject multiple definitions, reassignment, aliasing and branch-dependent definitions of the same binding.
-6. Validate the referenced field against the producer Capability's canonical output Schema.
+6. Validate the referenced field against the producer Capability's canonical output Schema. For an open/generic nested object, a nested field is readable only when a canonical Predicate bindings Schema or more-specific SchemaRef refines that object; otherwise reject the field access.
 
 This rejects the following even though `create` as a Node may dominate `consume`:
 
@@ -498,7 +498,7 @@ The baseline inputs are pinned as follows:
 
 The Owner release package digest is the immutable artifact identity. Provider v3 is pinned to a source commit and Git blob identities because the catalog is still a candidate/private source snapshot; the acceptance report must continue to call it a pinned source snapshot, not a released package. The closed/superseded ca-schemas PR #2 is not an input and must not be cited as a published Schema release.
 
-The Fake Host fixture also needs a small test-only Predicate registry for request admission and final SM-context confirmation. Those Predicate IDs/evaluators are not claimed to be published Owner or Provider artifacts. The registry must be checked into the ca-runtime-next fixture and its exact commit/blob identity recorded in the fixture lock before acceptance is claimed. It may bind to the pinned Capability output Schemas but must not redefine them.
+The Fake Host fixture also needs a small test-only Predicate registry for request admission and final SM-context confirmation. Those Predicate IDs/evaluators are not claimed to be published Owner or Provider artifacts. The final SM-context Predicate must bind the generic Provider `context` object to a specific SC-context projection Schema before it checks `lifecycle == ESTABLISHED`; this is a Predicate input contract, not a rewrite of the Provider output Schema. The registry and any fixture-local projection Schema must be checked into the ca-runtime-next fixture and their exact commit/blob identities recorded in the fixture lock before acceptance is claimed. They may refine pinned Capability output objects but must not redefine the published Capability Schemas.
 
 At test setup, the fixture resolves Capability IDs, Callable IDs, Schema refs and Evidence guarantees from these exact pinned sources. It must fail if a pin changes or a required artifact cannot be resolved. Do not silently refresh to `main`, infer fields from a friendly name, or copy an unverified Schema into a second source of truth.
 
@@ -564,7 +564,7 @@ The Fake Host must exercise the actual Node Runtime, not bypass it by calling MA
 - the Fake Host validates one synthetic Owner proof for each of the 13 mutation calls before returning COMMITTED; all 13 Receipt bindings match the exact Invocation, call, Owner and Capability; all 15 Evidence references are verified;
 - every downstream Owner argument derived from an earlier Node result equals the expected value;
 - N1 Decode qualification and PSI correlation are consumed before the first Owner mutation;
-- final Context READ confirms `masId == SC`, `status == AVAILABLE` and `context.lifecycle == ESTABLISHED`;
+- final Context READ confirms `masId == SC` and `status == AVAILABLE`; the final Goal Predicate validates `context.lifecycle == ESTABLISHED` against its pinned SC-context projection Schema;
 - final Goal Predicate is PASS;
 - no real network dispatch, Owner/Provider process or 5GC E2E is claimed.
 
