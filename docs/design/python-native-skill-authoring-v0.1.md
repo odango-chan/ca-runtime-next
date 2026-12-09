@@ -474,6 +474,8 @@ For mutation results, `commit_state` is framework metadata and may be inspected 
 
 The Runtime state machine remains the source of truth. The Host remains the authority for authorization, dispatch accounting, Owner proof verification, Receipt binding and Reconcile. Skill code cannot perform Reconcile itself.
 
+Any non-OK `CallStatus` or non-PASS `Verdict` sets a Run blocker. After a blocker, Runtime rejects every further Capability dispatch in that Run. The only permitted continuation is a direct transfer to a terminal outcome Node; it cannot perform another READ or MUTATION. This applies equally to FAILED, DENIED, verified NOT_COMMITTED and OUTCOME_UNKNOWN outcomes.
+
 | Host/Predicate result | UseResult / Verdict | Run behavior |
 |---|---|---|
 | READ succeeds; business output says `UNAVAILABLE` | `CallStatus.OK`; business status remains `UNAVAILABLE` | Predicate evaluates the business fact; Runtime does not rewrite it as a call failure |
